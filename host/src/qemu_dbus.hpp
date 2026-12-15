@@ -17,6 +17,7 @@ struct QemuDisplayCallbacks {
   std::function<void(UniqueFd, std::uint32_t, std::uint32_t, std::uint32_t,
                      std::uint32_t, std::uint64_t, bool)>
       scanoutDmaBuf;
+  // Return only after the shared framebuffer is no longer being sampled.
   std::function<void()> updateDmaBuf;
   std::function<void(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
                      wire::Bytes)>
