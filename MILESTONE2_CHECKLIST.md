@@ -1,8 +1,8 @@
 # Milestone 2 implementation and verification checklist
 
-This checklist tracks implementation separately from Gate 2 runtime
-acceptance. `[x]` means the implementation builds and its local checks pass;
-it does not imply a live VM connection was tested.
+This checklist tracks host implementation separately from Gate 2 runtime
+acceptance. `[x]` marks work verified by the stated checks; it does not imply
+that the full Gate 2 suite has passed.
 
 ## Host implementation and local verification
 
@@ -10,7 +10,9 @@ it does not imply a live VM connection was tested.
   lists `dbus`.
 - [x] Both D-Bus XML profiles validate with `virt-xml-validate`.
 - [x] Implemented the libvirt graphics-FD opener and main QEMU D-Bus peer
-  connection; the end-to-end connection remains untested.
+  connection. The viewer now creates the Unix socketpair locally and passes
+  the QEMU end to `virDomainOpenGraphics`, so QEMU authenticates the viewer's
+  peer credentials.
 - [x] Selected the first console whose `Type` is `Graphic` and rejected a
   missing graphic console.
 - [x] Checked introspection for the complete `RegisterListener(h)` and
@@ -22,6 +24,26 @@ it does not imply a live VM connection was tested.
 - [x] Added move-only DMA-BUF descriptor ownership and EGL/GL resource cleanup.
 - [x] Implemented software scanout, DMA-BUF display, cursor handling, dynamic
   resize, keyboard, pointer, and wheel paths.
+- [x] Handle `UpdateDMABUF` on the GUI thread, synchronously render into the
+  `QOpenGLWidget` framebuffer, and call `glFinish()` before replying to QEMU.
+  This is demand-driven; no continuous render timer is used.
+- [x] Map texture V coordinates according to QEMU's `y0_top` convention. This
+  matches the vertical flip used by QEMU's GTK EGL renderer.
+- [x] Display and log DMA-BUF import failures, including EGL/GL diagnostics,
+  and log successful imports and the first completed DMA-BUF frame.
+
+### QEMU 11.1.3 synchronization and fallback findings
+
+- QEMU flushes guest GL work and waits for the `UpdateDMABUF` method reply
+  before resuming rendering. The viewer must finish sampling the shared
+  framebuffer before it replies.
+- The D-Bus v1 update call does not transfer GTK's native-fence FD. The viewer
+  performs its render on the GUI thread and waits for completion with
+  `glFinish()` before acknowledging the update.
+- QEMU's D-Bus v1 DMA-BUF scanout path does not automatically switch to
+  software scanout when the viewer cannot import the buffer. Import failures
+  therefore remain visible in the viewer instead of being described as a
+  QEMU fallback.
 
 ### Local test coverage
 
@@ -33,12 +55,24 @@ it does not imply a live VM connection was tested.
 
 ## Gate 2 runtime acceptance — still open
 
-These checks require launching the viewer against `win10`. They were not run
-because the active task explicitly prohibited modifying or operating that VM.
+The limited visual check is permitted only while `win10` is already running
+with its existing D-Bus profile. Do not redefine, stop, start, or restart the
+VM.
 
-- [ ] Activate the D-Bus profile and start the guest.
-- [ ] Confirm the Windows desktop renders and the DMA-BUF scanout path is used
-  after boot.
+- [x] Read-only inspection confirmed `win10` is running and both active and
+  inactive XML use D-Bus graphics with GL enabled and VirtIO 3D video.
+- [x] The viewer acquired the libvirt graphics FD, authenticated to QEMU's
+  display D-Bus connection, and registered its listener.
+- [x] The first visual attempt received a DMA-BUF update, but
+  `QOpenGLWidget::repaint()` did not synchronously execute `paintGL()`. The
+  viewer showed an error overlay; the update was not acknowledged as consumed.
+- [x] The revised direct `paintGL()` path displayed the Windows desktop. The
+  visual check exposed an upside-down image; the texture mapping now follows
+  QEMU's `y0_top` behavior.
+- [ ] Confirm the corrected orientation in the rebuilt viewer and verify the
+  successful-import and first-frame log messages. The latest viewer connected
+  and registered its listener, but its log has not shown a scanout yet. A local
+  screenshot attempt was blocked by the Wayland compositor.
 - [ ] Verify tiled and fullscreen resolutions on the internal and external
   displays.
 - [ ] Verify Klassy window outline and fullscreen behavior.
@@ -46,14 +80,14 @@ because the active task explicitly prohibited modifying or operating that VM.
   including focus changes without stuck keys.
 - [ ] Measure idle CPU and GPU usage with a static desktop.
 
-Do not define, stop, start, restart, or otherwise interact with `win10` until
-the restriction is explicitly lifted. The current VM definition and runtime
-state were not inspected during this continuation.
+The full acceptance suite is intentionally outside this lightweight visual
+check.
 
 ## Verification record
 
-On branch `milestone-2-rendering-fixes`, implementation checkpoint `69972dd`
-(`Selected the QEMU graphics console`):
+On branch `milestone-2-rendering-fixes`, the latest committed checkpoint is
+`9536bf7` (`Passed a local socketpair`). The synchronous render, corrected
+orientation, import-success log, and checklist updates are not yet committed.
 
 ```text
 cmake --build build
@@ -73,31 +107,33 @@ virt-xml-validate xml/win10-dbus-virtiofs.xml
 git diff --check
 ```
 
-Targeted `clang-format --dry-run --Werror` checks passed for the new protocol
-files and the changed ranges in `qemu_dbus.cpp`. A whole-file check also found
-pre-existing formatting differences outside those changed ranges.
+Targeted `clang-format --dry-run --Werror` checks passed for the changed ranges
+in `display_widget.cpp`, `libvirt_fd.cpp`, and `main.cpp`. A whole-file check
+also found pre-existing formatting differences outside those changed ranges.
 
-`main` remains at the initial snapshot commit `71c270a`. The local Milestone 2
-branch contains `3ddad03` (`Hardened scanout and peer setup`) and
-`69972dd` (`Selected the QEMU graphics console`). No remote is configured, and
-nothing was pushed.
+The GitHub repository is private:
+`https://github.com/Paladin-Tier-2/virt-viewer_qt`. The local feature branch
+tracks `origin/milestone-2-rendering-fixes`; the remote was at `e372633`
+(`Listed the Milestone 2 files`) before the latest local commit. `main` and
+`origin/main` remain at `71c270a` (`Captured the initial state`). The latest
+local commit and pending changes still need to be pushed.
 
 ## Files changed on the Milestone 2 branch
 
 - `CMakeLists.txt`; `MILESTONE2_CHECKLIST.md`.
 - `host/src/dbus_peer.cpp`, `host/src/dbus_peer.hpp`,
   `host/src/display_widget.cpp`, `host/src/display_widget.hpp`,
+  `host/src/libvirt_fd.cpp`, `host/src/main.cpp`,
   `host/src/qemu_dbus.cpp`, `host/src/qemu_dbus.hpp`,
   `host/src/qemu_protocol.cpp`, `host/src/qemu_protocol.hpp`,
   `host/src/scanout.cpp`, `host/src/scanout.hpp`, `host/src/unique_fd.hpp`.
 - `host/tests/test_dbus_peer.cpp`, `host/tests/test_qemu_protocol.cpp`,
   `host/tests/test_scanout.cpp`.
 
-## Next actions when VM operations are authorized
+## Next actions
 
-1. Confirm that VM operations are permitted and determine whether the guest can
-   be shut down safely.
-2. Activate the D-Bus XML profile only after that confirmation; then launch
-   `./build/virt-viewer-qt --domain win10`.
-3. Record each Gate 2 result above, including the actual resolutions and idle
-   CPU/GPU observations. Keep any failed or unavailable check open.
+1. Verify the running viewer's DMA-BUF import and first-frame logs without
+   changing `win10`.
+2. Commit the verified local changes and updated checklist, then push only
+   `milestone-2-rendering-fixes`.
+3. Keep the remaining Gate 2 acceptance checks open until separately tested.

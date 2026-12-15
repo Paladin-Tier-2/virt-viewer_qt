@@ -245,8 +245,8 @@ void DisplayWidget::paintGL() {
     y0Top = dma->y0Top;
   }
 
-  const float topV = y0Top ? 0.0F : 1.0F;
-  const float bottomV = y0Top ? 1.0F : 0.0F;
+  const float topV = y0Top ? 1.0F : 0.0F;
+  const float bottomV = y0Top ? 0.0F : 1.0F;
   const std::array<Vertex, 4> vertices{{
       {-1.0F, -1.0F, 0.0F, bottomV},
       {1.0F, -1.0F, 1.0F, bottomV},
@@ -452,6 +452,9 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
                                         QString::number(modifier, 16)));
     } else {
       clearScanoutError();
+      qInfo() << "Imported QEMU DMA-BUF scanout" << width << "x" << height
+              << "fourcc" << QString::number(fourcc, 16) << "modifier"
+              << QString::number(modifier, 16);
     }
     doneCurrent();
   }
@@ -481,21 +484,25 @@ void DisplayWidget::consumeDmaBufUpdate() {
     }
 
     const std::uint64_t previousFrame = paintedFrames_;
-    repaint();
-    if (paintedFrames_ == previousFrame) {
+    makeCurrent();
+    paintGL();
+    const bool rendered = paintedFrames_ != previousFrame;
+    if (rendered) {
+      gl_->glFinish();
+    }
+    doneCurrent();
+    if (!rendered) {
       const QString message =
           QStringLiteral("Qt did not paint the QEMU DMA-BUF update.");
       showScanoutError(message);
       throw std::runtime_error(message.toStdString());
     }
 
-    makeCurrent();
-    gl_->glFinish();
+    update();
     if (!firstDmaBufFrameLogged_) {
       firstDmaBufFrameLogged_ = true;
       qInfo() << "Rendered first QEMU DMA-BUF frame";
     }
-    doneCurrent();
   };
 
   if (QThread::currentThread() == thread()) {
