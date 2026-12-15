@@ -32,8 +32,11 @@ class QKeyEvent;
 class QMouseEvent;
 class QResizeEvent;
 class QWheelEvent;
+class QNativeGestureEvent;
 
 namespace vqt {
+
+class BridgeClient;
 
 class DisplayWidget final : public QOpenGLWidget {
 public:
@@ -42,6 +45,7 @@ public:
 
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
+  void setBridgeClient(BridgeClient *client) noexcept;
   void setFullscreenToggleHandler(std::function<void()> handler);
 
 protected:
@@ -55,6 +59,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent *event) override;
   void wheelEvent(QWheelEvent *event) override;
   void focusOutEvent(QFocusEvent *event) override;
+  void leaveEvent(QEvent *event) override;
   bool event(QEvent *event) override;
 
 private:
@@ -102,10 +107,13 @@ private:
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
   void sendWheelButton(std::uint32_t button);
+  void sendGestures(const std::vector<wire::TouchGesture> &gestures);
+  QPointF normalizedGesturePosition(const QPointF &position) const;
   static std::optional<QImage::Format>
   softwareImageFormat(std::uint32_t pixmanFormat);
 
   QemuDbusClient *qemuClient_ = nullptr;
+  BridgeClient *bridgeClient_ = nullptr;
   QOpenGLFunctions *gl_ = nullptr;
   std::unique_ptr<QOpenGLShaderProgram> program_;
   QOpenGLVertexArrayObject vertexArrayObject_;
@@ -123,6 +131,8 @@ private:
   std::uint32_t lastUiHeight_ = 0;
   PressedKeySet pressedKeys_;
   GestureMachine gestures_;
+  float pinchScale_ = 1.0F;
+  bool pinchActive_ = false;
   QTimer resizeTimer_;
   std::function<void()> fullscreenToggleHandler_;
   QLabel *scanoutError_ = nullptr;

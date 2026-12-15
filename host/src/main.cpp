@@ -1,4 +1,5 @@
 #include "display_widget.hpp"
+#include "bridge_client.hpp"
 #include "libvirt_fd.hpp"
 #include "main_window.hpp"
 #include "qemu_dbus.hpp"
@@ -47,13 +48,16 @@ int main(int argc, char *argv[]) {
         parser.value(uriOption).toStdString(), domainName);
     std::clog << "Acquired libvirt graphics FD for " << domainName << '\n';
     auto *display = new vqt::DisplayWidget();
+    vqt::BridgeClient bridge;
     auto client = std::make_unique<vqt::QemuDbusClient>(
         graphicsFd, display->listenerCallbacks());
     display->setQemuClient(client.get());
+    display->setBridgeClient(&bridge);
     vqt::MainWindow window(display);
     window.show();
     const int result = app.exec();
     display->setQemuClient(nullptr);
+    display->setBridgeClient(nullptr);
     client.reset();
     return result;
   } catch (const std::exception &error) {

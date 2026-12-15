@@ -1,4 +1,5 @@
 #include "display_widget.hpp"
+#include "bridge_client.hpp"
 #include "scanout.hpp"
 
 #include <QDebug>
@@ -8,6 +9,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QOpenGLContext>
 #include <QOpenGLShader>
 #include <QPixmap>
@@ -105,6 +107,15 @@ DisplayWidget::~DisplayWidget() {
   }
 }
 
+QPointF DisplayWidget::normalizedGesturePosition(const QPointF &position) const {
+  const qreal normalizedX =
+      width() > 0 ? position.x() / static_cast<qreal>(width()) : 0.5;
+  const qreal normalizedY =
+      height() > 0 ? position.y() / static_cast<qreal>(height()) : 0.5;
+  return QPointF(std::clamp(normalizedX, 0.0, 1.0),
+                 std::clamp(normalizedY, 0.0, 1.0));
+}
+
 QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
   return {
       [this](UniqueFd fd, std::uint32_t width, std::uint32_t height,
@@ -150,6 +161,10 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
 void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
   qemuClient_ = client;
   scheduleResize();
+}
+
+void DisplayWidget::setBridgeClient(BridgeClient *client) noexcept {
+  bridgeClient_ = client;
 }
 
 void DisplayWidget::setFullscreenToggleHandler(std::function<void()> handler) {
@@ -424,6 +439,12 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
   const QInputDevice *device = event->device();
   if (device != nullptr &&
       device->type() == QInputDevice::DeviceType::TouchPad) {
+    const QPoint delta = event->pixelDelta();
+    const QPointF anchor = normalizedGesturePosition(event->position());
+    sendGestures(gestures_.onTouchpadScroll(
+        static_cast<float>(delta.x()), static_cast<float>(delta.y()),
+        event->phase() == Qt::ScrollEnd, static_cast<float>(anchor.x()),
+        static_cast<float>(anchor.y())));
     event->accept();
     return;
   }
@@ -450,11 +471,56 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
   } else {
     pressedKeys_.releaseAll();
   }
-  gestures_.onFocusLost();
+  sendGestures(gestures_.onFocusLost());
+  pinchScale_ = 1.0F;
+  pinchActive_ = false;
   QOpenGLWidget::focusOutEvent(event);
 }
 
+void DisplayWidget::leaveEvent(QEvent *event) {
+  sendGestures(gestures_.onFocusLost());
+  pinchScale_ = 1.0F;
+  pinchActive_ = false;
+  QOpenGLWidget::leaveEvent(event);
+}
+
 bool DisplayWidget::event(QEvent *event) {
+  if (event->type() == QEvent::NativeGesture) {
+    auto *gesture = static_cast<QNativeGestureEvent *>(event);
+    const QPointF delta = gesture->delta();
+    const QPointF anchor = normalizedGesturePosition(gesture->position());
+    switch (gesture->gestureType()) {
+    case Qt::ZoomNativeGesture: {
+      if (!pinchActive_) {
+        pinchScale_ = 1.0F;
+      }
+      const qreal factor = 1.0 + gesture->value();
+      if (std::isfinite(factor) && factor > 0.0) {
+        pinchScale_ = std::clamp(
+            pinchScale_ * static_cast<float>(factor), 0.01F, 100.0F);
+        pinchActive_ = true;
+        sendGestures(gestures_.onPinch(
+            wire::GesturePhase::Update, static_cast<float>(delta.x()),
+            static_cast<float>(delta.y()), pinchScale_,
+            static_cast<float>(anchor.x()), static_cast<float>(anchor.y())));
+      }
+      event->accept();
+      return true;
+    }
+    case Qt::EndNativeGesture:
+      if (!pinchActive_) {
+        return QOpenGLWidget::event(event);
+      }
+      sendGestures(gestures_.onPinch(
+          wire::GesturePhase::End, 0.0F, 0.0F, pinchScale_));
+      pinchScale_ = 1.0F;
+      pinchActive_ = false;
+      event->accept();
+      return true;
+    default:
+      return QOpenGLWidget::event(event);
+    }
+  }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
   if (event->type() == QEvent::DevicePixelRatioChange) {
     scheduleResize();
@@ -858,6 +924,24 @@ void DisplayWidget::sendWheelButton(std::uint32_t button) {
   if (qemuClient_ != nullptr) {
     qemuClient_->sendMouseButton(button, true);
     qemuClient_->sendMouseButton(button, false);
+  }
+}
+
+void DisplayWidget::sendGestures(
+    const std::vector<wire::TouchGesture> &gestures) {
+  if (bridgeClient_ == nullptr) {
+    gestures_.onFocusLost();
+    pinchScale_ = 1.0F;
+    pinchActive_ = false;
+    return;
+  }
+  for (const auto &gesture : gestures) {
+    if (!bridgeClient_->sendGesture(gesture)) {
+      gestures_.onFocusLost();
+      pinchScale_ = 1.0F;
+      pinchActive_ = false;
+      return;
+    }
   }
 }
 

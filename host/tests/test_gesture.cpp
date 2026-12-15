@@ -27,11 +27,23 @@ void testTouchpadPanLifecycle()
     CHECK(update.size() == 1);
     CHECK(update[0] == TouchGesture{GesturePhase::Update, -4.0F, 1.0F, 1.0F});
 
-    const auto end = machine.onTouchpadScroll(0.0F, 0.0F, true);
-    CHECK(end.size() == 1);
-    CHECK(end[0].phase == GesturePhase::End);
+    const auto end = machine.onTouchpadScroll(2.0F, -1.0F, true);
+    CHECK(end.size() == 2);
+    CHECK(end[0] == TouchGesture{GesturePhase::Update, 2.0F, -1.0F, 1.0F});
+    CHECK(end[1].phase == GesturePhase::End);
     CHECK(!machine.active());
     CHECK(machine.onTouchpadScroll(0.0F, 0.0F, true).empty());
+}
+
+void testTouchpadPanCarriesItsStartAnchor()
+{
+    GestureMachine machine;
+    const auto events = machine.onTouchpadScroll(
+        0.0F, 1.0F, false, 0.2F, 0.8F);
+
+    CHECK(events.size() == 2);
+    CHECK(events[0] == TouchGesture{GesturePhase::Begin, 0.2F, 0.8F, 1.0F});
+    CHECK(events[1] == TouchGesture{GesturePhase::Update, 0.0F, 1.0F, 1.0F});
 }
 
 void testPinchLifecycle()
@@ -66,9 +78,10 @@ void testPanTransitionsToPinch()
 void testUpdateReceivedWhileIdleStartsPinch()
 {
     GestureMachine machine;
-    const auto events = machine.onPinch(GesturePhase::Update, 1.0F, 2.0F, 0.9F);
+    const auto events = machine.onPinch(
+        GesturePhase::Update, 1.0F, 2.0F, 0.9F, 0.25F, 0.75F);
     CHECK(events.size() == 2);
-    CHECK(events[0].phase == GesturePhase::Begin);
+    CHECK(events[0] == TouchGesture{GesturePhase::Begin, 0.25F, 0.75F, 1.0F});
     CHECK(events[1] == TouchGesture{GesturePhase::Update, 1.0F, 2.0F, 0.9F});
     CHECK(machine.active());
 }
@@ -100,6 +113,7 @@ void testNonFiniteInputCancelsActiveGesture()
 void run()
 {
     testTouchpadPanLifecycle();
+    testTouchpadPanCarriesItsStartAnchor();
     testPinchLifecycle();
     testPanTransitionsToPinch();
     testUpdateReceivedWhileIdleStartsPinch();
