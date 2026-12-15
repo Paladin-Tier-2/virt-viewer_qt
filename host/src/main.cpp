@@ -6,7 +6,6 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
-#include <QDebug>
 #include <QSurfaceFormat>
 
 #include <exception>
@@ -46,7 +45,7 @@ int main(int argc, char *argv[]) {
     const std::string domainName = parser.value(domainOption).toStdString();
     const int graphicsFd = vqt::openLibvirtGraphicsFd(
         parser.value(uriOption).toStdString(), domainName);
-    qInfo() << "Acquired libvirt graphics FD for" << domainName.c_str();
+    std::clog << "Acquired libvirt graphics FD for " << domainName << '\n';
     auto *display = new vqt::DisplayWidget();
     auto client = std::make_unique<vqt::QemuDbusClient>(
         graphicsFd, display->listenerCallbacks());
