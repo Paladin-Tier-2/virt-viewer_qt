@@ -402,7 +402,8 @@ void DisplayWidget::consumeDmaBufUpdate() {
     if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
       return;
     }
-    if (!glReady_ || gl_ == nullptr || renderer_ == nullptr || !renderer_->isReady() || !isValid()) {
+    if (!glReady_ || gl_ == nullptr || renderer_ == nullptr ||
+        !renderer_->isReady() || !isValid()) {
       const QString message =
           QStringLiteral("Cannot consume QEMU DMA-BUF update: the OpenGL "
                          "widget is not ready.");

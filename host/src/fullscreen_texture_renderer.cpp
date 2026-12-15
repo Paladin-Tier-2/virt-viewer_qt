@@ -94,7 +94,6 @@ bool FullscreenTextureRenderer::render(unsigned int texture, bool y0Top) {
   gl_->glActiveTexture(GL_TEXTURE0);
   gl_->glBindTexture(GL_TEXTURE_2D, texture);
   gl_->glDrawArrays(GL_TRIANGLES, 0, 3);
-  gl_->glBindTexture(GL_TEXTURE_2D, 0);
 
   program_->release();
   vertexArrayObject_.release();
