@@ -12,17 +12,18 @@ wire::TouchGesture event(wire::GesturePhase phase, float dxPx = 0.0F, float dyPx
     return {phase, dxPx, dyPx, scale};
 }
 
-bool finiteInput(float dxPx, float dyPx, float scale)
+bool finiteInput(float dxPx, float dyPx, float scale, float anchorX, float anchorY)
 {
-    return std::isfinite(dxPx) && std::isfinite(dyPx) && std::isfinite(scale) && scale > 0.0F;
+    return std::isfinite(dxPx) && std::isfinite(dyPx) && std::isfinite(scale)
+        && std::isfinite(anchorX) && std::isfinite(anchorY) && scale > 0.0F;
 }
 
 }
 
 std::vector<wire::TouchGesture> GestureMachine::onTouchpadScroll(
-    float dxPx, float dyPx, bool isEnd)
+    float dxPx, float dyPx, bool isEnd, float anchorX, float anchorY)
 {
-    if (!finiteInput(dxPx, dyPx, 1.0F)) {
+    if (!finiteInput(dxPx, dyPx, 1.0F, anchorX, anchorY)) {
         return onFocusLost();
     }
 
@@ -32,7 +33,7 @@ std::vector<wire::TouchGesture> GestureMachine::onTouchpadScroll(
             return events;
         }
         state_ = Panning{};
-        events.push_back(event(wire::GesturePhase::Begin));
+        events.push_back(event(wire::GesturePhase::Begin, anchorX, anchorY));
         if (dxPx != 0.0F || dyPx != 0.0F) {
             events.push_back(event(wire::GesturePhase::Update, dxPx, dyPx));
         }
@@ -44,6 +45,9 @@ std::vector<wire::TouchGesture> GestureMachine::onTouchpadScroll(
     }
 
     if (isEnd) {
+        if (dxPx != 0.0F || dyPx != 0.0F) {
+            events.push_back(event(wire::GesturePhase::Update, dxPx, dyPx));
+        }
         events.push_back(event(wire::GesturePhase::End, dxPx, dyPx));
         state_ = Idle{};
     } else if (dxPx != 0.0F || dyPx != 0.0F) {
@@ -53,9 +57,10 @@ std::vector<wire::TouchGesture> GestureMachine::onTouchpadScroll(
 }
 
 std::vector<wire::TouchGesture> GestureMachine::onPinch(
-    wire::GesturePhase phase, float dxPx, float dyPx, float scale)
+    wire::GesturePhase phase, float dxPx, float dyPx, float scale,
+    float anchorX, float anchorY)
 {
-    if (!finiteInput(dxPx, dyPx, scale)) {
+    if (!finiteInput(dxPx, dyPx, scale, anchorX, anchorY)) {
         return onFocusLost();
     }
 
@@ -72,7 +77,7 @@ std::vector<wire::TouchGesture> GestureMachine::onPinch(
             events.push_back(event(wire::GesturePhase::End));
         }
         state_ = Pinching{};
-        events.push_back(event(wire::GesturePhase::Begin));
+        events.push_back(event(wire::GesturePhase::Begin, anchorX, anchorY));
         return events;
     }
 
@@ -82,7 +87,7 @@ std::vector<wire::TouchGesture> GestureMachine::onPinch(
                 events.push_back(event(wire::GesturePhase::End));
             }
             state_ = Pinching{};
-            events.push_back(event(wire::GesturePhase::Begin));
+            events.push_back(event(wire::GesturePhase::Begin, anchorX, anchorY));
         }
         if (std::holds_alternative<Pinching>(state_)) {
             events.push_back(event(wire::GesturePhase::Update, dxPx, dyPx, scale));

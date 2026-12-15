@@ -27,6 +27,7 @@ add_executable(virt-viewer-qt
     host/src/main.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
+    host/src/bridge_client.cpp
     host/src/display_widget.cpp
     host/src/main_window.cpp
 )

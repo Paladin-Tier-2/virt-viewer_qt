@@ -13,6 +13,7 @@ inline constexpr std::size_t HeaderSize = 12;
 inline constexpr std::size_t TouchPayloadSize = 16;
 inline constexpr std::size_t MaxTextBytes = 4U * 1024U * 1024U;
 inline constexpr std::size_t MaxPngBytes = 16U * 1024U * 1024U;
+inline constexpr std::size_t MaxImagePixels = 16U * 1024U * 1024U;
 
 enum class GesturePhase : std::uint8_t {
     Begin = 0,
