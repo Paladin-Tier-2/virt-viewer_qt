@@ -1,0 +1,66 @@
+#pragma once
+
+#include "keymap.hpp"
+#include "wire.hpp"
+
+#include <gio/gio.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace vqt {
+
+struct QemuDisplayCallbacks {
+  std::function<void(int, std::uint32_t, std::uint32_t, std::uint32_t,
+                     std::uint32_t, std::uint64_t, bool)>
+      scanoutDmaBuf;
+  std::function<void()> updateDmaBuf;
+  std::function<void(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                     wire::Bytes)>
+      scanoutSoftware;
+  std::function<void(int, int, int, int, std::uint32_t, std::uint32_t,
+                     wire::Bytes)>
+      updateSoftware;
+  std::function<void()> disable;
+  std::function<void(int, int, int)> mouseSet;
+  std::function<void(int, int, int, int, wire::Bytes)> cursorDefine;
+};
+
+class QemuDbusClient {
+public:
+  QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks);
+  ~QemuDbusClient();
+
+  QemuDbusClient(const QemuDbusClient &) = delete;
+  QemuDbusClient &operator=(const QemuDbusClient &) = delete;
+
+  void setUIInfo(std::uint32_t width, std::uint32_t height);
+  void sendKey(QNumber qnumber, bool pressed);
+  void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
+  void sendMouseRelative(int dx, int dy);
+  void sendMouseButton(std::uint32_t button, bool pressed);
+
+private:
+  static void handleMethodCall(GDBusConnection *connection, const gchar *sender,
+                               const gchar *objectPath,
+                               const gchar *interfaceName,
+                               const gchar *methodName, GVariant *parameters,
+                               GDBusMethodInvocation *invocation,
+                               gpointer userData);
+  void dispatchMethod(const char *methodName, GVariant *parameters,
+                      GDBusMethodInvocation *invocation);
+  void callAsync(const char *interfaceName, const char *methodName,
+                 GVariant *parameters);
+  void release() noexcept;
+
+  GDBusConnection *mainConnection_ = nullptr;
+  GDBusConnection *listenerConnection_ = nullptr;
+  GDBusNodeInfo *listenerNode_ = nullptr;
+  guint listenerRegistration_ = 0;
+  std::string consolePath_;
+  QemuDisplayCallbacks callbacks_;
+};
+
+} // namespace vqt
