@@ -24,6 +24,7 @@
 #include <variant>
 
 class QFocusEvent;
+class QLabel;
 class QKeyEvent;
 class QMouseEvent;
 class QResizeEvent;
@@ -89,8 +90,11 @@ private:
                       std::uint32_t format, wire::Bytes data);
   void defineCursor(int width, int height, int hotX, int hotY,
                     wire::Bytes data);
+  void consumeDmaBufUpdate();
+  void showScanoutError(const QString &message);
+  void clearScanoutError();
   void destroyBacking();
-  bool importPendingDmaBuf();
+  bool importPendingDmaBuf(QString *error);
   void scheduleResize();
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
@@ -118,7 +122,10 @@ private:
   GestureMachine gestures_;
   QTimer resizeTimer_;
   std::function<void()> fullscreenToggleHandler_;
+  QLabel *scanoutError_ = nullptr;
   QCursor guestCursor_;
+  std::uint64_t paintedFrames_ = 0;
+  bool firstDmaBufFrameLogged_ = false;
   bool hasGuestCursor_ = false;
   bool guestCursorVisible_ = true;
   bool glReady_ = false;

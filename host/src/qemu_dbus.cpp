@@ -216,6 +216,8 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
           "QEMU console does not advertise the expected "
           "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
     }
+    g_message("Connected to QEMU display D-Bus console %s",
+              consolePath_.c_str());
 
     int sockets[2] = {-1, -1};
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
@@ -275,6 +277,7 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
       throwGError("Registering listener D-Bus object", error);
     }
     g_dbus_connection_start_message_processing(listenerConnection_);
+    g_message("Registered QEMU display listener on %s", ListenerPath);
   } catch (...) {
     release();
     throw;
@@ -349,7 +352,8 @@ void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,
   try {
     self->dispatchMethod(methodName, parameters, invocation);
   } catch (const std::exception &error) {
-    returnInvalidArguments(invocation, error.what());
+    g_dbus_method_invocation_return_error_literal(
+        invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error.what());
   }
 }
 
