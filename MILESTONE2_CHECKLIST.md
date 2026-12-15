@@ -82,6 +82,17 @@ branch contains `3ddad03` (`Hardened scanout and peer setup`) and
 `69972dd` (`Selected the QEMU graphics console`). No remote is configured, and
 nothing was pushed.
 
+## Files changed on the Milestone 2 branch
+
+- `CMakeLists.txt`; `MILESTONE2_CHECKLIST.md`.
+- `host/src/dbus_peer.cpp`, `host/src/dbus_peer.hpp`,
+  `host/src/display_widget.cpp`, `host/src/display_widget.hpp`,
+  `host/src/qemu_dbus.cpp`, `host/src/qemu_dbus.hpp`,
+  `host/src/qemu_protocol.cpp`, `host/src/qemu_protocol.hpp`,
+  `host/src/scanout.cpp`, `host/src/scanout.hpp`, `host/src/unique_fd.hpp`.
+- `host/tests/test_dbus_peer.cpp`, `host/tests/test_qemu_protocol.cpp`,
+  `host/tests/test_scanout.cpp`.
+
 ## Next actions when VM operations are authorized
 
 1. Confirm that VM operations are permitted and determine whether the guest can
