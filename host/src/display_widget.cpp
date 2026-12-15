@@ -67,7 +67,7 @@ DisplayWidget::DisplayWidget(QWidget *parent)
 
 DisplayWidget::~DisplayWidget() {
   resizeTimer_.stop();
-  if (glReady_ && context() != nullptr && isValid()) {
+  if (context() != nullptr && isValid()) {
     makeCurrent();
     destroyBacking();
     renderer_->release();
