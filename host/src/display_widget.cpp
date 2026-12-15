@@ -65,6 +65,34 @@ DisplayWidget::DisplayWidget(QWidget *parent) : QOpenGLWidget(parent) {
 
 DisplayWidget::~DisplayWidget() {
   resizeTimer_.stop();
+  qInfo() << "Display backing summary: software frames="
+          << paintedSoftwareFrames_ << "DMA-BUF frames=" << paintedDmaBufFrames_
+          << "DMA-BUF import attempts=" << dmaBufImportAttempts_
+          << "successes=" << dmaBufImportSuccesses_
+          << "failures=" << dmaBufImportFailures_;
+  qInfo() << "DMA-BUF updates:" << dmaBufUpdateCalls_
+          << "rendered synchronously:" << dmaBufUpdatesRendered_
+          << "interval buckets (<4.17, 4.17-8.33, 8.33-16.67, >=16.67 ms):"
+          << dmaBufIntervalBuckets_;
+  if (firstDmaBufUpdate_ && lastDmaBufUpdate_ &&
+      *lastDmaBufUpdate_ > *firstDmaBufUpdate_) {
+    const double intervalSeconds =
+        std::chrono::duration<double>(*lastDmaBufUpdate_ -
+                                      *firstDmaBufUpdate_)
+            .count();
+    qInfo() << "DMA-BUF update rate:"
+            << static_cast<double>(dmaBufUpdateCalls_ - 1) / intervalSeconds
+            << "Hz over" << intervalSeconds << "seconds";
+  }
+  if (paintCpuSamples_ != 0 && glFinishSamples_ != 0) {
+    qInfo() << "DMA-BUF update mean paintGL process CPU time:"
+            << static_cast<double>(paintCpuTimeNanoseconds_) /
+                   static_cast<double>(paintCpuSamples_) / 1.0e6
+            << "ms; mean glFinish wait:"
+            << static_cast<double>(glFinishTimeNanoseconds_) /
+                   static_cast<double>(glFinishSamples_) / 1.0e6
+            << "ms";
+  }
   if (glReady_ && context() != nullptr && isValid()) {
     makeCurrent();
     destroyBacking();
@@ -270,6 +298,21 @@ void DisplayWidget::paintGL() {
   gl_->glBindTexture(GL_TEXTURE_2D, texture_);
   gl_->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   ++paintedFrames_;
+  if (std::holds_alternative<SoftwareBacking>(backing_)) {
+    ++paintedSoftwareFrames_;
+    if (!firstSoftwareFrameLogged_) {
+      firstSoftwareFrameLogged_ = true;
+      qInfo() << "Rendered first QEMU software frame" << guestWidth_ << "x"
+              << guestHeight_;
+    }
+  } else if (const auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
+    ++paintedDmaBufFrames_;
+    if (!firstDmaBufFrameLogged_) {
+      firstDmaBufFrameLogged_ = true;
+      qInfo() << "Rendered first QEMU DMA-BUF frame" << dma->width << "x"
+              << dma->height;
+    }
+  }
 
   vertexBuffer_.release();
   vertexArrayObject_.release();
@@ -452,9 +495,6 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
                                         QString::number(modifier, 16)));
     } else {
       clearScanoutError();
-      qInfo() << "Imported QEMU DMA-BUF scanout" << width << "x" << height
-              << "fourcc" << QString::number(fourcc, 16) << "modifier"
-              << QString::number(modifier, 16);
     }
     doneCurrent();
   }
@@ -463,6 +503,26 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
 
 void DisplayWidget::consumeDmaBufUpdate() {
   const auto consume = [this] {
+    const auto now = std::chrono::steady_clock::now();
+    ++dmaBufUpdateCalls_;
+    if (!firstDmaBufUpdate_) {
+      firstDmaBufUpdate_ = now;
+    }
+    if (lastDmaBufUpdate_) {
+      const auto interval = now - *lastDmaBufUpdate_;
+      const auto frameBudget = std::chrono::microseconds(4167);
+      if (interval < frameBudget) {
+        ++dmaBufIntervalBuckets_[0];
+      } else if (interval < frameBudget * 2) {
+        ++dmaBufIntervalBuckets_[1];
+      } else if (interval < frameBudget * 4) {
+        ++dmaBufIntervalBuckets_[2];
+      } else {
+        ++dmaBufIntervalBuckets_[3];
+      }
+    }
+    lastDmaBufUpdate_ = now;
+
     const auto *dma = std::get_if<DmaBufBacking>(&backing_);
     if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || texture_ == 0) {
       const QString message =
@@ -485,10 +545,26 @@ void DisplayWidget::consumeDmaBufUpdate() {
 
     const std::uint64_t previousFrame = paintedFrames_;
     makeCurrent();
+    const std::clock_t cpuStart = std::clock();
     paintGL();
+    const std::clock_t cpuEnd = std::clock();
+    if (cpuStart != static_cast<std::clock_t>(-1) &&
+        cpuEnd != static_cast<std::clock_t>(-1) && cpuEnd >= cpuStart) {
+      const auto cpuNanoseconds = static_cast<std::uint64_t>(
+          (static_cast<double>(cpuEnd - cpuStart) * 1.0e9) / CLOCKS_PER_SEC);
+      paintCpuTimeNanoseconds_ += cpuNanoseconds;
+      ++paintCpuSamples_;
+    }
     const bool rendered = paintedFrames_ != previousFrame;
     if (rendered) {
+      const auto finishStart = std::chrono::steady_clock::now();
       gl_->glFinish();
+      glFinishTimeNanoseconds_ += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - finishStart)
+              .count());
+      ++glFinishSamples_;
+      ++dmaBufUpdatesRendered_;
     }
     doneCurrent();
     if (!rendered) {
@@ -501,7 +577,8 @@ void DisplayWidget::consumeDmaBufUpdate() {
     update();
     if (!firstDmaBufFrameLogged_) {
       firstDmaBufFrameLogged_ = true;
-      qInfo() << "Rendered first QEMU DMA-BUF frame";
+      qInfo() << "Rendered first QEMU DMA-BUF frame" << dma->width << "x"
+              << dma->height;
     }
   };
 
@@ -650,7 +727,9 @@ void DisplayWidget::destroyBacking() {
 }
 
 bool DisplayWidget::importPendingDmaBuf(QString *error) {
-  const auto fail = [error](const QString &message) {
+  ++dmaBufImportAttempts_;
+  const auto fail = [this, error](const QString &message) {
+    ++dmaBufImportFailures_;
     *error = message;
     return false;
   };
@@ -724,6 +803,7 @@ bool DisplayWidget::importPendingDmaBuf(QString *error) {
   }
   qInfo() << "Imported QEMU DMA-BUF scanout" << dma->width << "x" << dma->height
           << "fourcc" << dma->fourcc << "modifier" << dma->modifier;
+  ++dmaBufImportSuccesses_;
   return true;
 }
 

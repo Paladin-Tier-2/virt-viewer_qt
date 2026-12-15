@@ -73,20 +73,45 @@ VM.
   Milestone 2 and renderer-refactor viewers; the Windows Settings screen is
   upright. KWin's per-window capture worked after the regular screenshot tools
   were blocked by the compositor.
-- [ ] Confirm successful DMA-BUF import and first-frame logs. Both viewers
-  displayed the Windows desktop without an error overlay, but neither emitted
-  the DMA-BUF import or first-frame log, so the zero-copy path remains
-  unverified.
-- [ ] Verify tiled and fullscreen resolutions on the internal and external
-  displays.
-- [ ] Verify Klassy window outline and fullscreen behavior.
+- [x] Confirmed the live scanout path from listener and widget summaries:
+  `Scanout=0`, `Update=0`, `ScanoutDMABUF=12`, `UpdateDMABUF=606`, with 12
+  successful EGL imports, no failures, 1,232 DMA-BUF paints, and no software
+  frames. QEMU supplied XB24 and AB24 buffers with the invalid/no-modifier
+  sentinel. The first update rectangle was `(0, 604, 103, 111)`.
+- [x] Verified resize on the internal 1.25x display: initial/tiled `1245x1353`,
+  maximized `2560x1398`, and fullscreen `2560x1440`; restore and repeated
+  maximize/restore returned to the initial size without visible corruption.
+  Fullscreen was applied through KWin's window API, not the viewer's F11 key
+  handler.
+- [ ] Verify DP-2/HDMI-A-1 resolution behavior. This is blocked because
+  `kscreen-doctor -o` currently lists only the connected `eDP-1` output.
+- [ ] Verify the Klassy outline and the viewer's F11/Ctrl+Alt+F handlers.
 - [ ] Verify typing, modifiers, mouse buttons, pointer motion, and wheel input,
   including focus changes without stuck keys.
+- [x] Confirmed one guest pointer-visibility callback and an upright Windows
+  desktop in a capture of the active MVP viewer window.
+- [x] Completed repeated internal-display resize/fullscreen cycles without a
+  viewer crash; `win10` remained running and its XML was not changed.
 - [x] Sampled the renderer-refactor viewer with a static desktop: process CPU
   was 0.00% over 10 seconds and RSS was 197,596 KiB.
 - [ ] Attribute idle GPU use to the viewer. The system-wide AMD GPU counter
   ranged from 0–30% with the viewer open and 0–4% without it; compositor and
   browser activity make this counter too noisy to attribute per process.
+
+The instrumented MVP viewer also measured 0.00% process CPU over a 10-second
+static sample, with 197,588 KiB RSS, 46,988 KiB anonymous RSS, and 54,460 KiB
+private memory. The system-wide AMD GPU busy counter changed from 0% to 68%
+during that sample and cannot be attributed to the viewer.
+
+A separate low-activity live timing sample included repeated window resizes.
+Across the 42.68-second interval between DMA-BUF updates, 25 `UpdateDMABUF`
+calls arrived (0.562 Hz average); all 25 were synchronously rendered before
+acknowledgement. Interval buckets were 0 below 4.17 ms, 3 from 4.17–8.33 ms,
+6 from 8.33–16.67 ms, and 15 at or above 16.67 ms. Mean `paintGL` process CPU
+time was 0.0315 ms and mean `glFinish()` wait was 0.607 ms. The viewer painted
+62 DMA-BUF frames total in that run, including Qt-scheduled repaints. This is
+not a representative animation workload, and the 240 Hz target has not been
+demonstrated.
 
 The full acceptance suite is intentionally outside this lightweight visual
 check.

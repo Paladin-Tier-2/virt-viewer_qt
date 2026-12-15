@@ -63,6 +63,13 @@ private:
   guint listenerRegistration_ = 0;
   std::string consolePath_;
   QemuDisplayCallbacks callbacks_;
+  std::uint64_t disableCalls_ = 0;
+  std::uint64_t softwareScanoutCalls_ = 0;
+  std::uint64_t softwareUpdateCalls_ = 0;
+  std::uint64_t dmaBufScanoutCalls_ = 0;
+  std::uint64_t dmaBufUpdateCalls_ = 0;
+  std::uint64_t mouseSetCalls_ = 0;
+  std::uint64_t cursorDefineCalls_ = 0;
 };
 
 } // namespace vqt
