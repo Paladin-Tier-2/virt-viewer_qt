@@ -18,6 +18,9 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <array>
+#include <chrono>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -125,7 +128,22 @@ private:
   QLabel *scanoutError_ = nullptr;
   QCursor guestCursor_;
   std::uint64_t paintedFrames_ = 0;
+  std::uint64_t paintedSoftwareFrames_ = 0;
+  std::uint64_t paintedDmaBufFrames_ = 0;
+  std::uint64_t dmaBufImportAttempts_ = 0;
+  std::uint64_t dmaBufImportSuccesses_ = 0;
+  std::uint64_t dmaBufImportFailures_ = 0;
+  std::uint64_t dmaBufUpdateCalls_ = 0;
+  std::uint64_t dmaBufUpdatesRendered_ = 0;
+  std::uint64_t paintCpuTimeNanoseconds_ = 0;
+  std::uint64_t paintCpuSamples_ = 0;
+  std::uint64_t glFinishTimeNanoseconds_ = 0;
+  std::uint64_t glFinishSamples_ = 0;
+  std::array<std::uint64_t, 4> dmaBufIntervalBuckets_{};
+  std::optional<std::chrono::steady_clock::time_point> firstDmaBufUpdate_;
+  std::optional<std::chrono::steady_clock::time_point> lastDmaBufUpdate_;
   bool firstDmaBufFrameLogged_ = false;
+  bool firstSoftwareFrameLogged_ = false;
   bool hasGuestCursor_ = false;
   bool guestCursorVisible_ = true;
   bool glReady_ = false;

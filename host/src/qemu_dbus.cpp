@@ -284,7 +284,16 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
   }
 }
 
-QemuDbusClient::~QemuDbusClient() { release(); }
+QemuDbusClient::~QemuDbusClient() {
+  g_message("QEMU listener calls: Scanout=%" G_GUINT64_FORMAT
+            ", Update=%" G_GUINT64_FORMAT ", ScanoutDMABUF=%" G_GUINT64_FORMAT
+            ", UpdateDMABUF=%" G_GUINT64_FORMAT ", Disable=%" G_GUINT64_FORMAT
+            ", MouseSet=%" G_GUINT64_FORMAT ", CursorDefine=%" G_GUINT64_FORMAT,
+            softwareScanoutCalls_, softwareUpdateCalls_, dmaBufScanoutCalls_,
+            dmaBufUpdateCalls_, disableCalls_, mouseSetCalls_,
+            cursorDefineCalls_);
+  release();
+}
 
 void QemuDbusClient::release() noexcept {
   if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
@@ -352,6 +361,7 @@ void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,
   try {
     self->dispatchMethod(methodName, parameters, invocation);
   } catch (const std::exception &error) {
+    g_warning("QEMU listener method %s failed: %s", methodName, error.what());
     g_dbus_method_invocation_return_error_literal(
         invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error.what());
   }
@@ -361,10 +371,14 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                                     GVariant *parameters,
                                     GDBusMethodInvocation *invocation) {
   if (g_str_equal(methodName, "Disable")) {
+    if (++disableCalls_ == 1) {
+      g_message("First QEMU listener Disable call");
+    }
     if (callbacks_.disable) {
       callbacks_.disable();
     }
   } else if (g_str_equal(methodName, "Scanout")) {
+    ++softwareScanoutCalls_;
     guint32 width = 0;
     guint32 height = 0;
     guint32 stride = 0;
@@ -372,6 +386,11 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     GVariant *array = nullptr;
     g_variant_get(parameters, "(uuuu@ay)", &width, &height, &stride, &format,
                   &array);
+    if (softwareScanoutCalls_ == 1) {
+      g_message("First QEMU software Scanout: %ux%u stride=%u format=0x%08x "
+                "bytes=%zu",
+                width, height, stride, format, byteArraySize(array));
+    }
     const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
     const std::size_t dataSize = byteArraySize(array);
     if (!bytesPerPixel
@@ -390,6 +409,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                                  std::move(data));
     }
   } else if (g_str_equal(methodName, "Update")) {
+    ++softwareUpdateCalls_;
     gint32 x = 0;
     gint32 y = 0;
     gint32 width = 0;
@@ -399,6 +419,11 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     GVariant *array = nullptr;
     g_variant_get(parameters, "(iiiiuu@ay)", &x, &y, &width, &height, &stride,
                   &format, &array);
+    if (softwareUpdateCalls_ == 1) {
+      g_message("First QEMU software Update: x=%d y=%d %dx%d stride=%u "
+                "format=0x%08x bytes=%zu",
+                x, y, width, height, stride, format, byteArraySize(array));
+    }
     const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
     const std::size_t dataSize = byteArraySize(array);
     if (!bytesPerPixel
@@ -422,6 +447,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                                 std::move(data));
     }
   } else if (g_str_equal(methodName, "ScanoutDMABUF")) {
+    ++dmaBufScanoutCalls_;
     gint handle = -1;
     guint32 width = 0;
     guint32 height = 0;
@@ -431,6 +457,12 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     gboolean y0Top = FALSE;
     g_variant_get(parameters, "(huuuutb)", &handle, &width, &height, &stride,
                   &fourcc, &modifier, &y0Top);
+    if (dmaBufScanoutCalls_ == 1) {
+      g_message("First QEMU DMA-BUF Scanout: %ux%u stride=%u fourcc=0x%08x "
+                "modifier=%" G_GUINT64_FORMAT " y0_top=%s",
+                width, height, stride, fourcc, modifier,
+                y0Top ? "true" : "false");
+    }
     GDBusMessage *message = g_dbus_method_invocation_get_message(invocation);
     GUnixFDList *fdList = g_dbus_message_get_unix_fd_list(message);
     if (fdList == nullptr) {
@@ -456,10 +488,21 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                                modifier, y0Top);
     }
   } else if (g_str_equal(methodName, "UpdateDMABUF")) {
+    ++dmaBufUpdateCalls_;
+    gint32 x = 0;
+    gint32 y = 0;
+    gint32 width = 0;
+    gint32 height = 0;
+    g_variant_get(parameters, "(iiii)", &x, &y, &width, &height);
+    if (dmaBufUpdateCalls_ == 1) {
+      g_message("First QEMU DMA-BUF Update: x=%d y=%d %dx%d", x, y, width,
+                height);
+    }
     if (callbacks_.updateDmaBuf) {
       callbacks_.updateDmaBuf();
     }
   } else if (g_str_equal(methodName, "MouseSet")) {
+    ++mouseSetCalls_;
     gint32 x = 0;
     gint32 y = 0;
     gint32 on = 0;
@@ -468,6 +511,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
       callbacks_.mouseSet(x, y, on);
     }
   } else if (g_str_equal(methodName, "CursorDefine")) {
+    ++cursorDefineCalls_;
     gint32 width = 0;
     gint32 height = 0;
     gint32 hotX = 0;
