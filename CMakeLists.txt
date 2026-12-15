@@ -24,6 +24,7 @@ target_include_directories(vqt_core PUBLIC host/src)
 target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
 add_executable(virt-viewer-qt
+    host/src/fullscreen_texture_renderer.cpp
     host/src/main.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp

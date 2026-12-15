@@ -7,10 +7,7 @@
 
 #include <QCursor>
 #include <QImage>
-#include <QOpenGLBuffer>
 #include <QOpenGLFunctions>
-#include <QOpenGLShaderProgram>
-#include <QOpenGLVertexArrayObject>
 #include <QOpenGLWidget>
 #include <QPointF>
 #include <QTimer>
@@ -31,6 +28,8 @@ class QResizeEvent;
 class QWheelEvent;
 
 namespace vqt {
+
+class FullscreenTextureRenderer;
 
 class DisplayWidget final : public QOpenGLWidget {
 public:
@@ -73,13 +72,6 @@ private:
   using ScanoutBacking =
       std::variant<NoBacking, SoftwareBacking, DmaBufBacking>;
 
-  struct Vertex {
-    float x;
-    float y;
-    float u;
-    float v;
-  };
-
   void setDmaBuf(UniqueFd fd, std::uint32_t width, std::uint32_t height,
                  std::uint32_t stride, std::uint32_t fourcc,
                  std::uint64_t modifier, bool y0Top);
@@ -104,16 +96,14 @@ private:
 
   QemuDbusClient *qemuClient_ = nullptr;
   QOpenGLFunctions *gl_ = nullptr;
-  std::unique_ptr<QOpenGLShaderProgram> program_;
-  QOpenGLVertexArrayObject vertexArrayObject_;
-  QOpenGLBuffer vertexBuffer_{QOpenGLBuffer::VertexBuffer};
+  std::unique_ptr<FullscreenTextureRenderer> renderer_;
   EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
   PFNEGLCREATEIMAGEKHRPROC createImage_ = nullptr;
   PFNEGLDESTROYIMAGEKHRPROC destroyImage_ = nullptr;
   using ImageTargetTexture = void (*)(unsigned int, void *);
   ImageTargetTexture imageTargetTexture_ = nullptr;
   ScanoutBacking backing_ = NoBacking{};
-  GLuint texture_ = 0;
+  unsigned int texture_ = 0;
   std::uint32_t guestWidth_ = 0;
   std::uint32_t guestHeight_ = 0;
   std::uint32_t lastUiWidth_ = 0;

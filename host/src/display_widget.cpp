@@ -1,4 +1,5 @@
 #include "display_widget.hpp"
+#include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
 
 #include <QDebug>
@@ -9,7 +10,6 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QOpenGLContext>
-#include <QOpenGLShader>
 #include <QPixmap>
 #include <QRect>
 #include <QResizeEvent>
@@ -45,7 +45,9 @@ std::uint32_t clampCoordinate(double coordinate, int widgetExtent,
 
 } // namespace
 
-DisplayWidget::DisplayWidget(QWidget *parent) : QOpenGLWidget(parent) {
+DisplayWidget::DisplayWidget(QWidget *parent)
+    : QOpenGLWidget(parent),
+      renderer_(std::make_unique<FullscreenTextureRenderer>()) {
   setFocusPolicy(Qt::StrongFocus);
   setMouseTracking(true);
   setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
@@ -68,9 +70,7 @@ DisplayWidget::~DisplayWidget() {
   if (glReady_ && context() != nullptr && isValid()) {
     makeCurrent();
     destroyBacking();
-    vertexArrayObject_.destroy();
-    vertexBuffer_.destroy();
-    program_.reset();
+    renderer_->release();
     doneCurrent();
   } else {
     destroyBacking();
@@ -142,54 +142,12 @@ void DisplayWidget::initializeGL() {
   gl_ = context()->functions();
   gl_->initializeOpenGLFunctions();
 
-  program_ = std::make_unique<QOpenGLShaderProgram>();
-  constexpr char VertexShader[] = R"glsl(#version 330 core
-layout(location = 0) in vec2 position;
-layout(location = 1) in vec2 texturePosition;
-out vec2 textureCoordinate;
-void main()
-{
-    gl_Position = vec4(position, 0.0, 1.0);
-    textureCoordinate = texturePosition;
-}
-)glsl";
-  constexpr char FragmentShader[] = R"glsl(#version 330 core
-in vec2 textureCoordinate;
-uniform sampler2D sourceTexture;
-out vec4 fragmentColor;
-void main()
-{
-    vec4 color = texture(sourceTexture, textureCoordinate);
-    fragmentColor = vec4(color.rgb, 1.0);
-}
-)glsl";
-
-  if (!program_->addShaderFromSourceCode(QOpenGLShader::Vertex, VertexShader) ||
-      !program_->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                         FragmentShader) ||
-      !program_->link()) {
-    qWarning() << "Could not initialize display shader:" << program_->log();
-    program_.reset();
+  QString rendererError;
+  if (!renderer_->initialize(context(), &rendererError)) {
+    qWarning().noquote() << "Could not initialize display renderer:"
+                         << rendererError;
     return;
   }
-
-  if (!vertexArrayObject_.create()) {
-    qWarning() << "Could not create display vertex array object";
-    program_.reset();
-    return;
-  }
-  vertexArrayObject_.bind();
-  if (!vertexBuffer_.create() || !vertexBuffer_.bind()) {
-    qWarning() << "Could not create display vertex buffer";
-    vertexBuffer_.destroy();
-    vertexArrayObject_.release();
-    vertexArrayObject_.destroy();
-    program_.reset();
-    return;
-  }
-  vertexBuffer_.allocate(static_cast<int>(sizeof(Vertex) * 4));
-  vertexBuffer_.release();
-  vertexArrayObject_.release();
 
   eglDisplay_ = eglGetCurrentDisplay();
   createImage_ = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(
@@ -208,12 +166,10 @@ void main()
 }
 
 void DisplayWidget::paintGL() {
-  if (!glReady_ || gl_ == nullptr || program_ == nullptr) {
+  if (!glReady_ || gl_ == nullptr || renderer_ == nullptr ||
+      !renderer_->isReady()) {
     return;
   }
-
-  gl_->glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
-  gl_->glClear(GL_COLOR_BUFFER_BIT);
 
   if (auto *software = std::get_if<SoftwareBacking>(&backing_)) {
     if (software->dirty) {
@@ -233,47 +189,18 @@ void DisplayWidget::paintGL() {
     }
   }
 
-  if (texture_ == 0) {
-    return;
-  }
-
   bool y0Top = true;
+  unsigned int renderTexture = texture_;
   if (const auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
     if (dma->image == EGL_NO_IMAGE_KHR) {
-      return;
+      renderTexture = 0;
     }
     y0Top = dma->y0Top;
   }
 
-  const float topV = y0Top ? 1.0F : 0.0F;
-  const float bottomV = y0Top ? 0.0F : 1.0F;
-  const std::array<Vertex, 4> vertices{{
-      {-1.0F, -1.0F, 0.0F, bottomV},
-      {1.0F, -1.0F, 1.0F, bottomV},
-      {-1.0F, 1.0F, 0.0F, topV},
-      {1.0F, 1.0F, 1.0F, topV},
-  }};
-
-  vertexArrayObject_.bind();
-  program_->bind();
-  vertexBuffer_.bind();
-  vertexBuffer_.write(0, vertices.data(), static_cast<int>(sizeof(vertices)));
-  program_->enableAttributeArray(0);
-  program_->setAttributeBuffer(0, GL_FLOAT, offsetof(Vertex, x), 2,
-                               sizeof(Vertex));
-  program_->enableAttributeArray(1);
-  program_->setAttributeBuffer(1, GL_FLOAT, offsetof(Vertex, u), 2,
-                               sizeof(Vertex));
-  program_->setUniformValue("sourceTexture", 0);
-
-  gl_->glActiveTexture(GL_TEXTURE0);
-  gl_->glBindTexture(GL_TEXTURE_2D, texture_);
-  gl_->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  ++paintedFrames_;
-
-  vertexBuffer_.release();
-  vertexArrayObject_.release();
-  program_->release();
+  if (renderer_->render(renderTexture, y0Top)) {
+    ++paintedFrames_;
+  }
 }
 
 void DisplayWidget::resizeEvent(QResizeEvent *event) {
@@ -475,7 +402,7 @@ void DisplayWidget::consumeDmaBufUpdate() {
     if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
       return;
     }
-    if (!glReady_ || gl_ == nullptr || program_ == nullptr || !isValid()) {
+    if (!glReady_ || gl_ == nullptr || renderer_ == nullptr || !renderer_->isReady() || !isValid()) {
       const QString message =
           QStringLiteral("Cannot consume QEMU DMA-BUF update: the OpenGL "
                          "widget is not ready.");
