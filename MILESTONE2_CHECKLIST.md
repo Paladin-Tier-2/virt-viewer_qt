@@ -69,16 +69,24 @@ VM.
 - [x] The revised direct `paintGL()` path displayed the Windows desktop. The
   visual check exposed an upside-down image; the texture mapping now follows
   QEMU's `y0_top` behavior.
-- [ ] Confirm the corrected orientation in the rebuilt viewer and verify the
-  successful-import and first-frame log messages. The latest viewer connected
-  and registered its listener, but its log has not shown a scanout yet. A local
-  screenshot attempt was blocked by the Wayland compositor.
+- [x] Confirmed the corrected orientation in live captures from both the
+  Milestone 2 and renderer-refactor viewers; the Windows Settings screen is
+  upright. KWin's per-window capture worked after the regular screenshot tools
+  were blocked by the compositor.
+- [ ] Confirm successful DMA-BUF import and first-frame logs. Both viewers
+  displayed the Windows desktop without an error overlay, but neither emitted
+  the DMA-BUF import or first-frame log, so the zero-copy path remains
+  unverified.
 - [ ] Verify tiled and fullscreen resolutions on the internal and external
   displays.
 - [ ] Verify Klassy window outline and fullscreen behavior.
 - [ ] Verify typing, modifiers, mouse buttons, pointer motion, and wheel input,
   including focus changes without stuck keys.
-- [ ] Measure idle CPU and GPU usage with a static desktop.
+- [x] Sampled the renderer-refactor viewer with a static desktop: process CPU
+  was 0.00% over 10 seconds and RSS was 197,596 KiB.
+- [ ] Attribute idle GPU use to the viewer. The system-wide AMD GPU counter
+  ranged from 0–30% with the viewer open and 0–4% without it; compositor and
+  browser activity make this counter too noisy to attribute per process.
 
 The full acceptance suite is intentionally outside this lightweight visual
 check.
