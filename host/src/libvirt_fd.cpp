@@ -1,6 +1,8 @@
 #include "libvirt_fd.hpp"
+#include "unique_fd.hpp"
 
 #include <dlfcn.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <stdexcept>
@@ -11,7 +13,7 @@ namespace {
 
 using VirConnectOpen = void *(*)(const char *);
 using VirDomainLookupByName = void *(*)(void *, const char *);
-using VirDomainOpenGraphicsFd = int (*)(void *, unsigned int, unsigned int);
+using VirDomainOpenGraphics = int (*)(void *, unsigned int, int, unsigned int);
 using VirDomainFree = int (*)(void *);
 using VirConnectClose = int (*)(void *);
 
@@ -28,8 +30,8 @@ public:
       connectOpen_ = load<VirConnectOpen>("virConnectOpen");
       domainLookupByName_ =
           load<VirDomainLookupByName>("virDomainLookupByName");
-      domainOpenGraphicsFd_ =
-          load<VirDomainOpenGraphicsFd>("virDomainOpenGraphicsFD");
+      domainOpenGraphics_ =
+          load<VirDomainOpenGraphics>("virDomainOpenGraphics");
       domainFree_ = load<VirDomainFree>("virDomainFree");
       connectClose_ = load<VirConnectClose>("virConnectClose");
     } catch (...) {
@@ -58,14 +60,25 @@ public:
                                domainName);
     }
 
-    const int fd = domainOpenGraphicsFd_(domain, 0, GraphicsSkipAuthentication);
+    int sockets[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+      domainFree_(domain);
+      connectClose_(connection);
+      throw std::runtime_error("socketpair(AF_UNIX) for QEMU display failed");
+    }
+
+    UniqueFd viewerFd(sockets[0]);
+    UniqueFd qemuFd(sockets[1]);
+    const int result = domainOpenGraphics_(domain, 0, qemuFd.get(),
+                                           GraphicsSkipAuthentication);
     domainFree_(domain);
     connectClose_(connection);
-    if (fd < 0) {
-      throw std::runtime_error("virDomainOpenGraphicsFD failed; confirm the "
+    if (result < 0) {
+      throw std::runtime_error("virDomainOpenGraphics failed; confirm the "
                                "domain is running with a D-Bus display");
     }
-    return fd;
+    qemuFd.reset();
+    return viewerFd.release();
   }
 
 private:
@@ -83,7 +96,7 @@ private:
   void *handle_ = nullptr;
   VirConnectOpen connectOpen_ = nullptr;
   VirDomainLookupByName domainLookupByName_ = nullptr;
-  VirDomainOpenGraphicsFd domainOpenGraphicsFd_ = nullptr;
+  VirDomainOpenGraphics domainOpenGraphics_ = nullptr;
   VirDomainFree domainFree_ = nullptr;
   VirConnectClose connectClose_ = nullptr;
 };
