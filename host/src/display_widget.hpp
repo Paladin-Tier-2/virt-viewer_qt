@@ -3,6 +3,7 @@
 #include "gesture.hpp"
 #include "keymap.hpp"
 #include "qemu_dbus.hpp"
+#include "unique_fd.hpp"
 
 #include <QCursor>
 #include <QImage>
@@ -59,7 +60,7 @@ private:
     bool dirty = true;
   };
   struct DmaBufBacking {
-    int fd = -1;
+    UniqueFd fd;
     EGLImageKHR image = EGL_NO_IMAGE_KHR;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -78,7 +79,7 @@ private:
     float v;
   };
 
-  void setDmaBuf(int fd, std::uint32_t width, std::uint32_t height,
+  void setDmaBuf(UniqueFd fd, std::uint32_t width, std::uint32_t height,
                  std::uint32_t stride, std::uint32_t fourcc,
                  std::uint64_t modifier, bool y0Top);
   void setSoftwareScanout(std::uint32_t width, std::uint32_t height,

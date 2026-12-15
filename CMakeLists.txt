@@ -12,12 +12,15 @@ pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 
 add_library(vqt_core STATIC
+    host/src/dbus_peer.cpp
     host/src/wire.cpp
     host/src/gesture.cpp
     host/src/keymap.cpp
+    host/src/scanout.cpp
 )
 
 target_include_directories(vqt_core PUBLIC host/src)
+target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
 add_executable(virt-viewer-qt
     host/src/main.cpp
@@ -53,9 +56,14 @@ endforeach()
 include(CTest)
 
 if(BUILD_TESTING)
-    foreach(test_name IN ITEMS wire gesture keymap)
+    foreach(test_name IN ITEMS wire gesture keymap scanout dbus_peer)
         add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
         target_link_libraries(test_${test_name} PRIVATE vqt_core)
+        if(test_name STREQUAL "scanout")
+            target_link_libraries(test_${test_name} PRIVATE PkgConfig::PIXMAN)
+        elseif(test_name STREQUAL "dbus_peer")
+            target_link_libraries(test_${test_name} PRIVATE PkgConfig::GIO)
+        endif()
         if(MSVC)
             target_compile_options(test_${test_name} PRIVATE /W4)
         else()
@@ -63,4 +71,5 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${test_name} COMMAND test_${test_name})
     endforeach()
+    set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
 endif()
