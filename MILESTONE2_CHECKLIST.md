@@ -81,27 +81,35 @@ VM.
 - [x] Verified resize on the internal 1.25x display: initial/tiled `1245x1353`,
   maximized `2560x1398`, and fullscreen `2560x1440`; restore and repeated
   maximize/restore returned to the initial size without visible corruption.
-  Fullscreen was applied through KWin's window API, not the viewer's F11 key
-  handler.
+  These earlier resize checks used KWin's window API.
+- [x] Verified the viewer's `F11` entry/exit and `Ctrl+Alt+F` fallback while
+  KWin identified the viewer as active. KWin reported `fullscreen=true` on
+  entry and `fullscreen=false` after each exit.
+- [x] Verified guest keyboard input: `Ctrl+Esc` opened Start, and typing
+  `notepad` displayed the expected Windows search result without launching it.
+- [ ] Verify the Klassy outline.
+- [ ] Verify mouse buttons, pointer motion, wheel input, and focus-loss key
+  release. Synthetic pointer events could not be reliably targeted to the
+  viewer, so those attempts are not counted as guest input tests.
 - [ ] Verify DP-2/HDMI-A-1 resolution behavior. This is blocked because
   `kscreen-doctor -o` currently lists only the connected `eDP-1` output.
-- [ ] Verify the Klassy outline and the viewer's F11/Ctrl+Alt+F handlers.
-- [ ] Verify typing, modifiers, mouse buttons, pointer motion, and wheel input,
-  including focus changes without stuck keys.
 - [x] Confirmed one guest pointer-visibility callback and an upright Windows
   desktop in a capture of the active MVP viewer window.
 - [x] Completed repeated internal-display resize/fullscreen cycles without a
   viewer crash; `win10` remained running and its XML was not changed.
 - [x] Sampled the renderer-refactor viewer with a static desktop: process CPU
   was 0.00% over 10 seconds and RSS was 197,596 KiB.
-- [ ] Attribute idle GPU use to the viewer. The system-wide AMD GPU counter
-  ranged from 0–30% with the viewer open and 0–4% without it; compositor and
-  browser activity make this counter too noisy to attribute per process.
+- [x] Attributed viewer idle GPU use with per-process AMDGPU DRM counters.
+  Across a 10.001-second static sample, `drm-engine-gfx` and
+  `drm-engine-compute` each changed by 0 ns (0.0%); CPU ticks also did not
+  change. At the sampled `2519x1353` viewer size, RSS was 224,628 KiB, VRAM
+  residency was 118,812 KiB, and GTT residency was 24,664 KiB.
 
 The instrumented MVP viewer also measured 0.00% process CPU over a 10-second
 static sample, with 197,588 KiB RSS, 46,988 KiB anonymous RSS, and 54,460 KiB
 private memory. The system-wide AMD GPU busy counter changed from 0% to 68%
-during that sample and cannot be attributed to the viewer.
+during that sample and could not be attributed to the viewer. Later
+per-process DRM counters provide the idle attribution recorded above.
 
 A separate low-activity live timing sample included repeated window resizes.
 Across the 42.68-second interval between DMA-BUF updates, 25 `UpdateDMABUF`
@@ -165,7 +173,10 @@ The GitHub repository is private:
 
 ## Next actions
 
-1. Verify the running viewer's DMA-BUF import and first-frame logs without
-   changing `win10`; visually confirm the corrected orientation if the current
-   Wayland compositor allows a screenshot.
-2. Keep the remaining Gate 2 acceptance checks open until separately tested.
+1. Verify mouse movement/buttons/wheel and focus-loss key release using a
+   method that demonstrably targets the viewer; current unattended pointer
+   injection can focus the host terminal instead.
+2. Verify the Klassy outline and external-display sizing when an external
+   display is connected. Only `eDP-1` is currently available.
+3. If measuring the 240 Hz target, use a representative animated guest workload;
+   the static/resize timing sample is not suitable for that claim.
