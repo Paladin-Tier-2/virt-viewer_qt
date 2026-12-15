@@ -85,9 +85,11 @@ check.
 
 ## Verification record
 
-On branch `milestone-2-rendering-fixes`, the latest committed checkpoint is
-`9536bf7` (`Passed a local socketpair`). The synchronous render, corrected
-orientation, import-success log, and checklist updates are not yet committed.
+The libvirt authentication fix and DMA-BUF rendering/orientation changes are
+committed on `milestone-2-rendering-fixes` and pushed to the private
+`origin/milestone-2-rendering-fixes` branch. The documentation checkpoint
+recording that push is committed separately. `main` remains unchanged at
+`71c270a`.
 
 ```text
 cmake --build build
@@ -112,11 +114,9 @@ in `display_widget.cpp`, `libvirt_fd.cpp`, and `main.cpp`. A whole-file check
 also found pre-existing formatting differences outside those changed ranges.
 
 The GitHub repository is private:
-`https://github.com/Paladin-Tier-2/virt-viewer_qt`. The local feature branch
-tracks `origin/milestone-2-rendering-fixes`; the remote was at `e372633`
-(`Listed the Milestone 2 files`) before the latest local commit. `main` and
-`origin/main` remain at `71c270a` (`Captured the initial state`). The latest
-local commit and pending changes still need to be pushed.
+`https://github.com/Paladin-Tier-2/virt-viewer_qt`. The feature branch tracks
+`origin/milestone-2-rendering-fixes` and was verified pushed; no PR was opened.
+`main` and `origin/main` remain at `71c270a` (`Captured the initial state`).
 
 ## Files changed on the Milestone 2 branch
 
@@ -133,7 +133,6 @@ local commit and pending changes still need to be pushed.
 ## Next actions
 
 1. Verify the running viewer's DMA-BUF import and first-frame logs without
-   changing `win10`.
-2. Commit the verified local changes and updated checklist, then push only
-   `milestone-2-rendering-fixes`.
-3. Keep the remaining Gate 2 acceptance checks open until separately tested.
+   changing `win10`; visually confirm the corrected orientation if the current
+   Wayland compositor allows a screenshot.
+2. Keep the remaining Gate 2 acceptance checks open until separately tested.
