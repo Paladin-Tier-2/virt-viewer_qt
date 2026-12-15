@@ -1,12 +1,11 @@
 #include "qemu_dbus.hpp"
+#include "dbus_peer.hpp"
+#include "scanout.hpp"
 
 #include <gio/gunixfdlist.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <array>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,10 +16,7 @@ namespace {
 constexpr char ListenerPath[] = "/org/qemu/Display1/Listener";
 constexpr char ConsoleInterface[] = "org.qemu.Display1.Console";
 constexpr char ListenerInterface[] = "org.qemu.Display1.Listener";
-constexpr std::uint64_t MaxSoftwareBuffer = 256ULL * 1024ULL * 1024ULL;
 constexpr std::uint64_t MaxCursorBuffer = 16ULL * 1024ULL * 1024ULL;
-constexpr std::uint64_t MaxDmaBufBytes = 256ULL * 1024ULL * 1024ULL;
-constexpr std::uint32_t MaxDisplayDimension = 32768;
 
 constexpr char ListenerXml[] = R"xml(
 <node>
@@ -118,20 +114,10 @@ wire::Bytes copyByteArray(GVariant *array) {
   return {data, data + length};
 }
 
-bool bufferFits(std::uint32_t stride, std::uint32_t height, std::uint64_t limit,
-                std::size_t actualSize) {
-  const std::uint64_t required = static_cast<std::uint64_t>(stride) * height;
-  return required <= limit && required <= actualSize;
-}
-
-bool validDmaBufLayout(std::uint32_t width, std::uint32_t height,
-                       std::uint32_t stride) {
-  if (width == 0 || height == 0 || width > MaxDisplayDimension ||
-      height > MaxDisplayDimension || stride < width ||
-      stride > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
-    return false;
-  }
-  return static_cast<std::uint64_t>(stride) * height <= MaxDmaBufBytes;
+std::size_t byteArraySize(GVariant *array) {
+  gsize length = 0;
+  g_variant_get_fixed_array(array, &length, sizeof(std::uint8_t));
+  return static_cast<std::size_t>(length);
 }
 
 void returnInvalidArguments(GDBusMethodInvocation *invocation,
@@ -229,15 +215,8 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
     g_variant_unref(registration);
 
     GSocketConnection *listenerStream = socketConnectionFromFd(sockets[0]);
-    gchar *guid = g_dbus_generate_guid();
-    listenerConnection_ = g_dbus_connection_new_sync(
-        G_IO_STREAM(listenerStream), guid,
-        static_cast<GDBusConnectionFlags>(
-            G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER |
-            G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_ALLOW_ANONYMOUS |
-            G_DBUS_CONNECTION_FLAGS_DELAY_MESSAGE_PROCESSING),
-        nullptr, nullptr, &error);
-    g_free(guid);
+    listenerConnection_ = newQemuListenerPeerClient(
+        G_IO_STREAM(listenerStream), &error);
     g_object_unref(listenerStream);
     if (listenerConnection_ == nullptr) {
       throwGError("Opening QEMU listener D-Bus connection", error);
@@ -356,14 +335,19 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     GVariant *array = nullptr;
     g_variant_get(parameters, "(uuuu@ay)", &width, &height, &stride, &format,
                   &array);
-    wire::Bytes data = copyByteArray(array);
-    g_variant_unref(array);
-    if (width == 0 || height == 0 ||
-        !bufferFits(stride, height, MaxSoftwareBuffer, data.size())) {
-      returnInvalidArguments(
-          invocation, "Invalid software scanout dimensions or data length");
+    const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
+    const std::size_t dataSize = byteArraySize(array);
+    if (!bytesPerPixel
+        || !scanout::packedBufferFits(width, height, stride, *bytesPerPixel,
+                                      scanout::MaxBufferBytes, dataSize)) {
+      g_variant_unref(array);
+      returnInvalidArguments(invocation,
+                             "Invalid software scanout dimensions, format, "
+                             "stride, or data length");
       return;
     }
+    wire::Bytes data = copyByteArray(array);
+    g_variant_unref(array);
     if (callbacks_.scanoutSoftware) {
       callbacks_.scanoutSoftware(width, height, stride, format,
                                  std::move(data));
@@ -378,15 +362,24 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     GVariant *array = nullptr;
     g_variant_get(parameters, "(iiiiuu@ay)", &x, &y, &width, &height, &stride,
                   &format, &array);
-    wire::Bytes data = copyByteArray(array);
-    g_variant_unref(array);
-    if (width <= 0 || height <= 0 ||
-        !bufferFits(stride, static_cast<std::uint32_t>(height),
-                    MaxSoftwareBuffer, data.size())) {
-      returnInvalidArguments(
-          invocation, "Invalid software update dimensions or data length");
+    const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
+    const std::size_t dataSize = byteArraySize(array);
+    if (!bytesPerPixel
+        || !scanout::updateRegionFits(x, y, width, height,
+                                      scanout::MaxDimension,
+                                      scanout::MaxDimension)
+        || !scanout::packedBufferFits(
+            static_cast<std::uint32_t>(width),
+            static_cast<std::uint32_t>(height), stride, *bytesPerPixel,
+            scanout::MaxBufferBytes, dataSize)) {
+      g_variant_unref(array);
+      returnInvalidArguments(invocation,
+                             "Invalid software update dimensions, format, "
+                             "stride, or data length");
       return;
     }
+    wire::Bytes data = copyByteArray(array);
+    g_variant_unref(array);
     if (callbacks_.updateSoftware) {
       callbacks_.updateSoftware(x, y, width, height, stride, format,
                                 std::move(data));
@@ -409,21 +402,21 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
       return;
     }
     GError *error = nullptr;
-    const int fd = g_unix_fd_list_get(fdList, handle, &error);
-    if (fd < 0) {
+    UniqueFd fd(g_unix_fd_list_get(fdList, handle, &error));
+    if (!fd) {
       throwGError("Reading DMA-BUF FD from D-Bus", error);
     }
-    if (!validDmaBufLayout(width, height, stride)) {
-      close(fd);
+    const auto bytesPerPixel = scanout::drmBytesPerPixel(fourcc);
+    if (!bytesPerPixel
+        || !scanout::packedBufferSize(width, height, stride, *bytesPerPixel,
+                                      scanout::MaxBufferBytes)) {
       returnInvalidArguments(invocation,
-                             "Invalid DMA-BUF dimensions or stride");
+                             "Invalid DMA-BUF format, dimensions, or stride");
       return;
     }
     if (callbacks_.scanoutDmaBuf) {
-      callbacks_.scanoutDmaBuf(fd, width, height, stride, fourcc, modifier,
-                               y0Top);
-    } else {
-      close(fd);
+      callbacks_.scanoutDmaBuf(std::move(fd), width, height, stride, fourcc,
+                               modifier, y0Top);
     }
   } else if (g_str_equal(methodName, "UpdateDMABUF")) {
     if (callbacks_.updateDmaBuf) {

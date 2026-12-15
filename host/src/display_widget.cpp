@@ -1,4 +1,5 @@
 #include "display_widget.hpp"
+#include "scanout.hpp"
 
 #include <QDebug>
 #include <QEvent>
@@ -15,27 +16,16 @@
 
 #include <libdrm/drm_fourcc.h>
 #include <pixman.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <utility>
 
 namespace vqt {
 namespace {
-
-constexpr std::uint32_t MaxDimension = 32768;
-constexpr std::uint64_t MaxImageBytes = 256ULL * 1024ULL * 1024ULL;
-
-bool validImageSize(std::uint32_t width, std::uint32_t height) {
-  return width > 0 && height > 0 && width <= MaxDimension &&
-         height <= MaxDimension;
-}
 
 std::uint32_t clampCoordinate(double coordinate, int widgetExtent,
                               std::uint32_t guestExtent) {
@@ -47,15 +37,6 @@ std::uint32_t clampCoordinate(double coordinate, int widgetExtent,
                   static_cast<double>(widgetExtent));
   return static_cast<std::uint32_t>(
       std::clamp(rounded, 0L, static_cast<long>(guestExtent - 1)));
-}
-
-bool validDmaBufLayout(std::uint32_t width, std::uint32_t height,
-                       std::uint32_t stride) {
-  if (!validImageSize(width, height) || stride < width ||
-      stride > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
-    return false;
-  }
-  return static_cast<std::uint64_t>(stride) * height <= MaxImageBytes;
 }
 
 } // namespace
@@ -85,10 +66,11 @@ DisplayWidget::~DisplayWidget() {
 
 QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
   return {
-      [this](int fd, std::uint32_t width, std::uint32_t height,
+      [this](UniqueFd fd, std::uint32_t width, std::uint32_t height,
              std::uint32_t stride, std::uint32_t fourcc, std::uint64_t modifier,
              bool y0Top) {
-        setDmaBuf(fd, width, height, stride, fourcc, modifier, y0Top);
+        setDmaBuf(std::move(fd), width, height, stride, fourcc, modifier,
+                  y0Top);
       },
       [this] { update(); },
       [this](std::uint32_t width, std::uint32_t height, std::uint32_t stride,
@@ -410,14 +392,15 @@ bool DisplayWidget::event(QEvent *event) {
   return QOpenGLWidget::event(event);
 }
 
-void DisplayWidget::setDmaBuf(int fd, std::uint32_t width, std::uint32_t height,
+void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
+                              std::uint32_t height,
                               std::uint32_t stride, std::uint32_t fourcc,
                               std::uint64_t modifier, bool y0Top) {
-  if (fd < 0 || !validDmaBufLayout(width, height, stride)) {
-    if (fd >= 0) {
-      ::close(fd);
-    }
-    qWarning() << "Rejected invalid QEMU DMA-BUF scanout dimensions or stride";
+  const auto bytesPerPixel = scanout::drmBytesPerPixel(fourcc);
+  if (!fd || !bytesPerPixel ||
+      !scanout::packedBufferSize(width, height, stride, *bytesPerPixel,
+                                 scanout::MaxBufferBytes)) {
+    qWarning() << "Rejected invalid QEMU DMA-BUF format, dimensions, or stride";
     return;
   }
 
@@ -427,7 +410,7 @@ void DisplayWidget::setDmaBuf(int fd, std::uint32_t width, std::uint32_t height,
     makeCurrent();
   }
   destroyBacking();
-  backing_ = DmaBufBacking{fd,     EGL_NO_IMAGE_KHR, width,    height,
+  backing_ = DmaBufBacking{std::move(fd), EGL_NO_IMAGE_KHR, width,    height,
                            stride, fourcc,           modifier, y0Top};
   if (glReady_) {
     if (!importPendingDmaBuf()) {
@@ -444,11 +427,11 @@ void DisplayWidget::setSoftwareScanout(std::uint32_t width,
                                        std::uint32_t stride,
                                        std::uint32_t format, wire::Bytes data) {
   const auto imageFormat = softwareImageFormat(format);
-  const std::uint64_t required = static_cast<std::uint64_t>(stride) * height;
-  if (!validImageSize(width, height) || stride < width * 4U ||
-      stride > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
-      required > MaxImageBytes || required > data.size() || !imageFormat) {
-    qWarning() << "Rejected invalid QEMU software scanout";
+  const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
+  if (!imageFormat || !bytesPerPixel ||
+      !scanout::packedBufferFits(width, height, stride, *bytesPerPixel,
+                                 scanout::MaxBufferBytes, data.size())) {
+    qWarning() << "Rejected invalid QEMU software scanout format or layout";
     return;
   }
 
@@ -479,32 +462,27 @@ void DisplayWidget::updateSoftware(int x, int y, int width, int height,
                                    wire::Bytes data) {
   auto *software = std::get_if<SoftwareBacking>(&backing_);
   const auto imageFormat = softwareImageFormat(format);
-  const std::uint64_t required =
-      static_cast<std::uint64_t>(stride) *
-      static_cast<std::uint32_t>(std::max(height, 0));
-  if (software == nullptr || !imageFormat ||
-      software->image.format() != *imageFormat || width <= 0 || height <= 0 ||
-      stride < static_cast<std::uint32_t>(width) * 4U ||
-      required > MaxImageBytes || required > data.size()) {
+  const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
+  if (software == nullptr || !imageFormat || !bytesPerPixel ||
+      software->image.format() != *imageFormat ||
+      !scanout::updateRegionFits(x, y, width, height,
+                                 static_cast<std::uint32_t>(software->image.width()),
+                                 static_cast<std::uint32_t>(software->image.height())) ||
+      !scanout::packedBufferFits(static_cast<std::uint32_t>(width),
+                                 static_cast<std::uint32_t>(height), stride,
+                                 *bytesPerPixel, scanout::MaxBufferBytes,
+                                 data.size())) {
+    qWarning() << "Rejected invalid QEMU software update";
     return;
   }
 
-  const std::int64_t left = std::max<std::int64_t>(0, x);
-  const std::int64_t top = std::max<std::int64_t>(0, y);
-  const std::int64_t right = std::min<std::int64_t>(
-      software->image.width(), static_cast<std::int64_t>(x) + width);
-  const std::int64_t bottom = std::min<std::int64_t>(
-      software->image.height(), static_cast<std::int64_t>(y) + height);
-  if (left >= right || top >= bottom) {
-    return;
-  }
-
-  const std::size_t copyBytes = static_cast<std::size_t>(right - left) * 4U;
-  for (std::int64_t row = top; row < bottom; ++row) {
-    const std::size_t sourceOffset =
-        static_cast<std::size_t>(row - y) * stride +
-        static_cast<std::size_t>(left - x) * 4U;
-    std::memcpy(software->image.scanLine(static_cast<int>(row)) + left * 4,
+  const std::size_t copyBytes =
+      static_cast<std::size_t>(width) * *bytesPerPixel;
+  const std::size_t destinationOffset =
+      static_cast<std::size_t>(x) * *bytesPerPixel;
+  for (int row = 0; row < height; ++row) {
+    const std::size_t sourceOffset = static_cast<std::size_t>(row) * stride;
+    std::memcpy(software->image.scanLine(y + row) + destinationOffset,
                 data.data() + sourceOffset, copyBytes);
   }
   software->dirty = true;
@@ -545,15 +523,14 @@ void DisplayWidget::defineCursor(int width, int height, int hotX, int hotY,
 }
 
 void DisplayWidget::destroyBacking() {
-  if (texture_ != 0 && gl_ != nullptr) {
-    gl_->glDeleteTextures(1, &texture_);
+  if (texture_ != 0) {
+    if (gl_ != nullptr && context() != nullptr &&
+        QOpenGLContext::currentContext() == context()) {
+      gl_->glDeleteTextures(1, &texture_);
+    }
     texture_ = 0;
   }
   if (auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
-    if (dma->fd >= 0) {
-      ::close(dma->fd);
-      dma->fd = -1;
-    }
     if (dma->image != EGL_NO_IMAGE_KHR && destroyImage_ != nullptr &&
         eglDisplay_ != EGL_NO_DISPLAY) {
       destroyImage_(eglDisplay_, dma->image);
@@ -565,13 +542,12 @@ void DisplayWidget::destroyBacking() {
 
 bool DisplayWidget::importPendingDmaBuf() {
   auto *dma = std::get_if<DmaBufBacking>(&backing_);
-  if (dma == nullptr || dma->fd < 0) {
+  if (dma == nullptr || !dma->fd) {
     return false;
   }
   if (eglDisplay_ == EGL_NO_DISPLAY || createImage_ == nullptr ||
       destroyImage_ == nullptr || imageTargetTexture_ == nullptr) {
-    ::close(dma->fd);
-    dma->fd = -1;
+    dma->fd.reset();
     return false;
   }
 
@@ -584,7 +560,7 @@ bool DisplayWidget::importPendingDmaBuf() {
   addAttribute(EGL_WIDTH, static_cast<EGLint>(dma->width));
   addAttribute(EGL_HEIGHT, static_cast<EGLint>(dma->height));
   addAttribute(EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(dma->fourcc));
-  addAttribute(EGL_DMA_BUF_PLANE0_FD_EXT, dma->fd);
+  addAttribute(EGL_DMA_BUF_PLANE0_FD_EXT, dma->fd.get());
   addAttribute(EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0);
   addAttribute(EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(dma->stride));
   if (dma->modifier != DRM_FORMAT_MOD_INVALID) {
@@ -598,8 +574,7 @@ bool DisplayWidget::importPendingDmaBuf() {
   const EGLImageKHR image =
       createImage_(eglDisplay_, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr,
                    attributes.data());
-  ::close(dma->fd);
-  dma->fd = -1;
+  dma->fd.reset();
   if (image == EGL_NO_IMAGE_KHR) {
     return false;
   }

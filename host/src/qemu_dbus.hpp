@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keymap.hpp"
+#include "unique_fd.hpp"
 #include "wire.hpp"
 
 #include <gio/gio.h>
@@ -13,7 +14,7 @@
 namespace vqt {
 
 struct QemuDisplayCallbacks {
-  std::function<void(int, std::uint32_t, std::uint32_t, std::uint32_t,
+  std::function<void(UniqueFd, std::uint32_t, std::uint32_t, std::uint32_t,
                      std::uint32_t, std::uint64_t, bool)>
       scanoutDmaBuf;
   std::function<void()> updateDmaBuf;
