@@ -13,6 +13,7 @@ pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 
 add_library(vqt_core STATIC
     host/src/dbus_peer.cpp
+    host/src/qemu_protocol.cpp
     host/src/wire.cpp
     host/src/gesture.cpp
     host/src/keymap.cpp
@@ -56,7 +57,7 @@ endforeach()
 include(CTest)
 
 if(BUILD_TESTING)
-    foreach(test_name IN ITEMS wire gesture keymap scanout dbus_peer)
+    foreach(test_name IN ITEMS wire gesture keymap scanout dbus_peer qemu_protocol)
         add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
         target_link_libraries(test_${test_name} PRIVATE vqt_core)
         if(test_name STREQUAL "scanout")

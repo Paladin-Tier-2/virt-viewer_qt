@@ -1,19 +1,24 @@
 #include "qemu_dbus.hpp"
 #include "dbus_peer.hpp"
+#include "qemu_protocol.hpp"
 #include "scanout.hpp"
 
 #include <gio/gunixfdlist.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace vqt {
 namespace {
 
 constexpr char ListenerPath[] = "/org/qemu/Display1/Listener";
+constexpr char VmInterface[] = "org.qemu.Display1.VM";
 constexpr char ConsoleInterface[] = "org.qemu.Display1.Console";
 constexpr char ListenerInterface[] = "org.qemu.Display1.Listener";
 constexpr std::uint64_t MaxCursorBuffer = 16ULL * 1024ULL * 1024ULL;
@@ -76,6 +81,20 @@ GVariant *callSync(GDBusConnection *connection, const char *objectPath,
     throwGError(methodName, error);
   }
   return reply;
+}
+
+GVariant *getProperty(GDBusConnection *connection, const char *objectPath,
+                      const char *interfaceName, const char *propertyName) {
+  GVariant *reply =
+      callSync(connection, objectPath, "org.freedesktop.DBus.Properties", "Get",
+               g_variant_new("(ss)", interfaceName, propertyName),
+               G_VARIANT_TYPE("(v)"));
+  GVariant *boxedValue = nullptr;
+  g_variant_get(reply, "(@v)", &boxedValue);
+  g_variant_unref(reply);
+  GVariant *value = g_variant_get_variant(boxedValue);
+  g_variant_unref(boxedValue);
+  return value;
 }
 
 void callFinished(GObject *source, GAsyncResult *result, gpointer) {
@@ -143,45 +162,59 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
     }
     g_dbus_connection_set_exit_on_close(mainConnection_, FALSE);
 
-    GVariant *properties =
-        callSync(mainConnection_, "/org/qemu/Display1/VM",
-                 "org.freedesktop.DBus.Properties", "Get",
-                 g_variant_new("(ss)", "org.qemu.Display1.VM", "ConsoleIDs"),
-                 G_VARIANT_TYPE("(v)"));
-    GVariant *boxedIds = nullptr;
-    g_variant_get(properties, "(@v)", &boxedIds);
-    g_variant_unref(properties);
-    GVariant *ids = g_variant_get_variant(boxedIds);
-    g_variant_unref(boxedIds);
-    if (!g_variant_is_of_type(ids, G_VARIANT_TYPE("au"))) {
-      g_variant_unref(ids);
+    using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
+    VariantPtr ids(getProperty(mainConnection_, "/org/qemu/Display1/VM",
+                               VmInterface, "ConsoleIDs"),
+                   &g_variant_unref);
+    if (!g_variant_is_of_type(ids.get(), G_VARIANT_TYPE("au"))) {
       throw std::runtime_error(
           "QEMU ConsoleIDs property has an unexpected type");
     }
 
     gsize consoleCount = 0;
     const auto *consoleIds = static_cast<const guint32 *>(
-        g_variant_get_fixed_array(ids, &consoleCount, sizeof(guint32)));
+        g_variant_get_fixed_array(ids.get(), &consoleCount, sizeof(guint32)));
     if (consoleCount == 0 || consoleIds == nullptr) {
-      g_variant_unref(ids);
       throw std::runtime_error("QEMU reports no display consoles");
     }
-    const guint32 consoleId = consoleIds[0];
-    g_variant_unref(ids);
-    consolePath_ = "/org/qemu/Display1/Console_" + std::to_string(consoleId);
+    std::vector<qemu::ConsoleInfo> consoles;
+    consoles.reserve(consoleCount);
+    for (gsize index = 0; index < consoleCount; ++index) {
+      const std::string path =
+          "/org/qemu/Display1/Console_" + std::to_string(consoleIds[index]);
+      VariantPtr type(
+          getProperty(mainConnection_, path.c_str(), ConsoleInterface, "Type"),
+          &g_variant_unref);
+      if (!g_variant_is_of_type(type.get(), G_VARIANT_TYPE_STRING)) {
+        throw std::runtime_error(
+            "QEMU console Type property has an unexpected type");
+      }
+      const gchar *typeName = nullptr;
+      g_variant_get(type.get(), "&s", &typeName);
+      consoles.push_back({consoleIds[index], typeName});
+    }
+    const std::optional<std::uint32_t> graphicConsole =
+        qemu::firstGraphicConsole(consoles);
+    if (!graphicConsole) {
+      throw std::runtime_error("QEMU reports no graphic display console");
+    }
+    consolePath_ =
+        "/org/qemu/Display1/Console_" + std::to_string(*graphicConsole);
 
-    GVariant *introspection =
-        callSync(mainConnection_, consolePath_.c_str(),
-                 "org.freedesktop.DBus.Introspectable", "Introspect", nullptr,
-                 G_VARIANT_TYPE("(s)"));
+    VariantPtr introspection(callSync(mainConnection_, consolePath_.c_str(),
+                                      "org.freedesktop.DBus.Introspectable",
+                                      "Introspect", nullptr,
+                                      G_VARIANT_TYPE("(s)")),
+                             &g_variant_unref);
     const gchar *introspectionXml = nullptr;
-    g_variant_get(introspection, "(&s)", &introspectionXml);
-    const bool supportsSetUiInfo =
-        introspectionXml != nullptr &&
-        std::string(introspectionXml).find("SetUIInfo") != std::string::npos;
-    g_variant_unref(introspection);
-    if (!supportsSetUiInfo) {
-      throw std::runtime_error("QEMU console does not advertise SetUIInfo");
+    g_variant_get(introspection.get(), "(&s)", &introspectionXml);
+    if (!qemu::introspectionHasMethodSignature(
+            introspectionXml, ConsoleInterface, "RegisterListener", "h", "") ||
+        !qemu::introspectionHasMethodSignature(
+            introspectionXml, ConsoleInterface, "SetUIInfo", "qqiiuu", "")) {
+      throw std::runtime_error(
+          "QEMU console does not advertise the expected "
+          "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
     }
 
     int sockets[2] = {-1, -1};
