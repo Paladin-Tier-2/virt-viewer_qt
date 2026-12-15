@@ -29,6 +29,7 @@ add_executable(virt-viewer-qt
     host/src/qemu_dbus.cpp
     host/src/bridge_client.cpp
     host/src/display_widget.cpp
+    host/src/dmabuf_snapshot.cpp
     host/src/main_window.cpp
 )
 target_compile_definitions(virt-viewer-qt PRIVATE QT_NO_KEYWORDS)
@@ -74,4 +75,13 @@ if(BUILD_TESTING)
         add_test(NAME ${test_name} COMMAND test_${test_name})
     endforeach()
     set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
+
+    add_executable(test_dmabuf_snapshot
+        host/tests/test_dmabuf_snapshot.cpp
+        host/src/dmabuf_snapshot.cpp
+    )
+    target_include_directories(test_dmabuf_snapshot PRIVATE host/src)
+    target_link_libraries(test_dmabuf_snapshot PRIVATE Qt6::Gui Qt6::OpenGL)
+    add_test(NAME dmabuf_snapshot COMMAND test_dmabuf_snapshot)
+    set_tests_properties(dmabuf_snapshot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 endif()

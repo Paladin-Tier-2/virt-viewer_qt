@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dmabuf_snapshot.hpp"
 #include "gesture.hpp"
 #include "keymap.hpp"
 #include "qemu_dbus.hpp"
@@ -99,6 +100,7 @@ private:
   void defineCursor(int width, int height, int hotX, int hotY,
                     wire::Bytes data);
   void consumeDmaBufUpdate();
+  bool drawTexture(GLuint texture, bool y0Top);
   void recordNativeGestureEvent(std::chrono::steady_clock::time_point started,
                                 bool zoomUpdate);
   void reportDmaBufPerformance();
@@ -128,6 +130,7 @@ private:
   ImageTargetTexture imageTargetTexture_ = nullptr;
   ScanoutBacking backing_ = NoBacking{};
   GLuint texture_ = 0;
+  DmaBufSnapshot dmaBufSnapshot_;
   std::uint32_t guestWidth_ = 0;
   std::uint32_t guestHeight_ = 0;
   std::uint32_t lastUiWidth_ = 0;

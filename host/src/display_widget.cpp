@@ -102,7 +102,7 @@ DisplayWidget::~DisplayWidget() {
             << "Hz over" << intervalSeconds << "seconds";
   }
   if (paintCpuSamples_ != 0 && glFinishSamples_ != 0) {
-    qInfo() << "DMA-BUF update mean paintGL process CPU time:"
+    qInfo() << "DMA-BUF update mean snapshot process CPU time:"
             << static_cast<double>(paintCpuTimeNanoseconds_) /
                    static_cast<double>(paintCpuSamples_) / 1.0e6
             << "ms; mean glFinish wait:"
@@ -110,7 +110,7 @@ DisplayWidget::~DisplayWidget() {
                    static_cast<double>(glFinishSamples_) / 1.0e6
             << "ms";
   }
-  if (glReady_ && context() != nullptr && isValid()) {
+  if (context() != nullptr && isValid()) {
     makeCurrent();
     destroyBacking();
     vertexArrayObject_.destroy();
@@ -200,6 +200,7 @@ void DisplayWidget::clearScanoutError() { scanoutError_->hide(); }
 void DisplayWidget::initializeGL() {
   gl_ = context()->functions();
   gl_->initializeOpenGLFunctions();
+  dmaBufSnapshot_.reset();
 
   program_ = std::make_unique<QOpenGLShaderProgram>();
   constexpr char VertexShader[] = R"glsl(#version 330 core
@@ -292,18 +293,37 @@ void DisplayWidget::paintGL() {
     }
   }
 
-  if (texture_ == 0) {
+  const bool isSoftware = std::holds_alternative<SoftwareBacking>(backing_);
+  const auto *dma = std::get_if<DmaBufBacking>(&backing_);
+  const GLuint presentTexture =
+      isSoftware ? texture_ : (dma != nullptr ? dmaBufSnapshot_.texture() : 0);
+
+  // The Qt repaint path must never sample QEMU's shared DMA-BUF.
+  if (!drawTexture(presentTexture, true)) {
     return;
   }
-
-  bool y0Top = true;
-  if (const auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
-    if (dma->image == EGL_NO_IMAGE_KHR) {
-      return;
+  ++paintedFrames_;
+  if (isSoftware) {
+    ++paintedSoftwareFrames_;
+    if (!firstSoftwareFrameLogged_) {
+      firstSoftwareFrameLogged_ = true;
+      qInfo() << "Rendered first QEMU software frame" << guestWidth_ << "x"
+              << guestHeight_;
     }
-    y0Top = dma->y0Top;
+  } else if (dma != nullptr) {
+    ++paintedDmaBufFrames_;
+    if (!firstDmaBufFrameLogged_) {
+      firstDmaBufFrameLogged_ = true;
+      qInfo() << "Rendered first QEMU DMA-BUF snapshot" << dma->width << "x"
+              << dma->height;
+    }
   }
+}
 
+bool DisplayWidget::drawTexture(GLuint texture, bool y0Top) {
+  if (texture == 0 || program_ == nullptr || !program_->bind()) {
+    return false;
+  }
   const float topV = y0Top ? 1.0F : 0.0F;
   const float bottomV = y0Top ? 0.0F : 1.0F;
   const std::array<Vertex, 4> vertices{{
@@ -314,8 +334,11 @@ void DisplayWidget::paintGL() {
   }};
 
   vertexArrayObject_.bind();
-  program_->bind();
-  vertexBuffer_.bind();
+  if (!vertexBuffer_.bind()) {
+    vertexArrayObject_.release();
+    program_->release();
+    return false;
+  }
   vertexBuffer_.write(0, vertices.data(), static_cast<int>(sizeof(vertices)));
   program_->enableAttributeArray(0);
   program_->setAttributeBuffer(0, GL_FLOAT, offsetof(Vertex, x), 2,
@@ -326,28 +349,14 @@ void DisplayWidget::paintGL() {
   program_->setUniformValue("sourceTexture", 0);
 
   gl_->glActiveTexture(GL_TEXTURE0);
-  gl_->glBindTexture(GL_TEXTURE_2D, texture_);
+  gl_->glBindTexture(GL_TEXTURE_2D, texture);
   gl_->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  ++paintedFrames_;
-  if (std::holds_alternative<SoftwareBacking>(backing_)) {
-    ++paintedSoftwareFrames_;
-    if (!firstSoftwareFrameLogged_) {
-      firstSoftwareFrameLogged_ = true;
-      qInfo() << "Rendered first QEMU software frame" << guestWidth_ << "x"
-              << guestHeight_;
-    }
-  } else if (const auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
-    ++paintedDmaBufFrames_;
-    if (!firstDmaBufFrameLogged_) {
-      firstDmaBufFrameLogged_ = true;
-      qInfo() << "Rendered first QEMU DMA-BUF frame" << dma->width << "x"
-              << dma->height;
-    }
-  }
+  gl_->glBindTexture(GL_TEXTURE_2D, 0);
 
   vertexBuffer_.release();
   vertexArrayObject_.release();
   program_->release();
+  return true;
 }
 
 void DisplayWidget::resizeEvent(QResizeEvent *event) {
@@ -632,7 +641,7 @@ void DisplayWidget::reportDmaBufPerformance() {
   const auto glFinishSamples = glFinishSamples_ - lastReportedGlFinishSamples_;
   qInfo() << "DMA-BUF window:" << updateCalls << "updates at"
           << static_cast<double>(updateCalls) / seconds << "Hz;"
-          << renderedUpdates << "synchronous renders; mean paintGL CPU"
+          << renderedUpdates << "synchronous captures; mean snapshot CPU"
           << (paintCpuSamples == 0
                   ? 0.0
                   : static_cast<double>(paintCpuTime) /
@@ -727,10 +736,10 @@ void DisplayWidget::consumeDmaBufUpdate() {
       throw std::runtime_error(message.toStdString());
     }
 
-    if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
-      return;
-    }
     if (!glReady_ || gl_ == nullptr || program_ == nullptr || !isValid()) {
+      if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
+        return;
+      }
       const QString message =
           QStringLiteral("Cannot consume QEMU DMA-BUF update: the OpenGL "
                          "widget is not ready.");
@@ -738,10 +747,17 @@ void DisplayWidget::consumeDmaBufUpdate() {
       throw std::runtime_error(message.toStdString());
     }
 
-    const std::uint64_t previousFrame = paintedFrames_;
     makeCurrent();
+    if (QOpenGLContext::currentContext() != context()) {
+      const QString message =
+          QStringLiteral("Cannot make the DMA-BUF OpenGL context current.");
+      showScanoutError(message);
+      throw std::runtime_error(message.toStdString());
+    }
     const std::clock_t cpuStart = std::clock();
-    paintGL();
+    const bool rendered = dmaBufSnapshot_.capture(
+        *gl_, QSize(static_cast<int>(dma->width), static_cast<int>(dma->height)),
+        [this, dma] { return drawTexture(texture_, dma->y0Top); });
     const std::clock_t cpuEnd = std::clock();
     if (cpuStart != static_cast<std::clock_t>(-1) &&
         cpuEnd != static_cast<std::clock_t>(-1) && cpuEnd >= cpuStart) {
@@ -750,35 +766,30 @@ void DisplayWidget::consumeDmaBufUpdate() {
       paintCpuTimeNanoseconds_ += cpuNanoseconds;
       ++paintCpuSamples_;
     }
-    const bool rendered = paintedFrames_ != previousFrame;
+    // Finish reading QEMU's shared buffer before acknowledging the update.
+    const auto finishStart = std::chrono::steady_clock::now();
+    gl_->glFinish();
+    const auto finishNanoseconds = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - finishStart)
+            .count());
+    glFinishTimeNanoseconds_ += finishNanoseconds;
+    maxGlFinishWindowNanoseconds_ =
+        std::max(maxGlFinishWindowNanoseconds_, finishNanoseconds);
+    ++glFinishSamples_;
     if (rendered) {
-      const auto finishStart = std::chrono::steady_clock::now();
-      gl_->glFinish();
-      const auto finishNanoseconds = static_cast<std::uint64_t>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              std::chrono::steady_clock::now() - finishStart)
-              .count());
-      glFinishTimeNanoseconds_ += finishNanoseconds;
-      maxGlFinishWindowNanoseconds_ =
-          std::max(maxGlFinishWindowNanoseconds_, finishNanoseconds);
-      ++glFinishSamples_;
       ++dmaBufUpdatesRendered_;
     }
     doneCurrent();
     reportDmaBufPerformance();
     if (!rendered) {
       const QString message =
-          QStringLiteral("Qt did not paint the QEMU DMA-BUF update.");
+          QStringLiteral("Could not capture an owned QEMU DMA-BUF snapshot.");
       showScanoutError(message);
       throw std::runtime_error(message.toStdString());
     }
 
     update();
-    if (!firstDmaBufFrameLogged_) {
-      firstDmaBufFrameLogged_ = true;
-      qInfo() << "Rendered first QEMU DMA-BUF frame" << dma->width << "x"
-              << dma->height;
-    }
   };
 
   if (QThread::currentThread() == thread()) {
@@ -908,6 +919,7 @@ void DisplayWidget::defineCursor(int width, int height, int hotX, int hotY,
 }
 
 void DisplayWidget::destroyBacking() {
+  dmaBufSnapshot_.reset();
   if (texture_ != 0) {
     if (gl_ != nullptr && context() != nullptr &&
         QOpenGLContext::currentContext() == context()) {
