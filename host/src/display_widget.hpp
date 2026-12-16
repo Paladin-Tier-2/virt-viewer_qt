@@ -99,6 +99,9 @@ private:
   void defineCursor(int width, int height, int hotX, int hotY,
                     wire::Bytes data);
   void consumeDmaBufUpdate();
+  void recordNativeGestureEvent(std::chrono::steady_clock::time_point started,
+                                bool zoomUpdate);
+  void reportDmaBufPerformance();
   void showScanoutError(const QString &message);
   void clearScanoutError();
   void destroyBacking();
@@ -150,6 +153,21 @@ private:
   std::uint64_t paintCpuSamples_ = 0;
   std::uint64_t glFinishTimeNanoseconds_ = 0;
   std::uint64_t glFinishSamples_ = 0;
+  std::uint64_t maxGlFinishWindowNanoseconds_ = 0;
+  std::chrono::steady_clock::time_point nativeGestureWindowStart_;
+  std::chrono::steady_clock::time_point lastNativeGestureEvent_;
+  std::uint64_t nativeGestureEvents_ = 0;
+  std::uint64_t nativeZoomUpdates_ = 0;
+  std::uint64_t nativeGestureHandlerNanoseconds_ = 0;
+  std::uint64_t maxNativeGestureHandlerNanoseconds_ = 0;
+  std::uint64_t maxNativeGestureGapNanoseconds_ = 0;
+  std::chrono::steady_clock::time_point dmaBufMetricsWindowStart_;
+  std::uint64_t lastReportedDmaBufUpdateCalls_ = 0;
+  std::uint64_t lastReportedDmaBufUpdatesRendered_ = 0;
+  std::uint64_t lastReportedPaintCpuTimeNanoseconds_ = 0;
+  std::uint64_t lastReportedPaintCpuSamples_ = 0;
+  std::uint64_t lastReportedGlFinishTimeNanoseconds_ = 0;
+  std::uint64_t lastReportedGlFinishSamples_ = 0;
   std::array<std::uint64_t, 4> dmaBufIntervalBuckets_{};
   std::optional<std::chrono::steady_clock::time_point> firstDmaBufUpdate_;
   std::optional<std::chrono::steady_clock::time_point> lastDmaBufUpdate_;
