@@ -98,6 +98,24 @@ void testFocusLossCancelsActiveGesture()
     CHECK(machine.onFocusLost().empty());
 }
 
+void testHeartbeatPreservesActiveGestureAndPinchScale()
+{
+    GestureMachine machine;
+    machine.onTouchpadScroll(1.0F, 0.0F, false);
+
+    const auto panHeartbeat = machine.heartbeat();
+    CHECK(panHeartbeat.has_value());
+    CHECK(*panHeartbeat == TouchGesture{GesturePhase::Update, 0.0F, 0.0F, 1.0F});
+
+    machine.onPinch(GesturePhase::Update, 0.0F, 0.0F, 1.35F);
+    const auto pinchHeartbeat = machine.heartbeat();
+    CHECK(pinchHeartbeat.has_value());
+    CHECK(*pinchHeartbeat == TouchGesture{GesturePhase::Update, 0.0F, 0.0F, 1.35F});
+
+    machine.onFocusLost();
+    CHECK(!machine.heartbeat().has_value());
+}
+
 void testNonFiniteInputCancelsActiveGesture()
 {
     GestureMachine machine;
@@ -118,6 +136,7 @@ void run()
     testPanTransitionsToPinch();
     testUpdateReceivedWhileIdleStartsPinch();
     testFocusLossCancelsActiveGesture();
+    testHeartbeatPreservesActiveGestureAndPinchScale();
     testNonFiniteInputCancelsActiveGesture();
 }
 

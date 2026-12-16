@@ -76,7 +76,7 @@ std::vector<wire::TouchGesture> GestureMachine::onPinch(
         if (isPanning) {
             events.push_back(event(wire::GesturePhase::End));
         }
-        state_ = Pinching{};
+        state_ = Pinching{1.0F};
         events.push_back(event(wire::GesturePhase::Begin, anchorX, anchorY));
         return events;
     }
@@ -86,10 +86,11 @@ std::vector<wire::TouchGesture> GestureMachine::onPinch(
             if (isPanning) {
                 events.push_back(event(wire::GesturePhase::End));
             }
-            state_ = Pinching{};
+            state_ = Pinching{1.0F};
             events.push_back(event(wire::GesturePhase::Begin, anchorX, anchorY));
         }
         if (std::holds_alternative<Pinching>(state_)) {
+            std::get<Pinching>(state_).scale = scale;
             events.push_back(event(wire::GesturePhase::Update, dxPx, dyPx, scale));
         }
         return events;
@@ -111,6 +112,17 @@ std::vector<wire::TouchGesture> GestureMachine::onFocusLost()
     }
     state_ = Idle{};
     return {event(wire::GesturePhase::Cancel)};
+}
+
+std::optional<wire::TouchGesture> GestureMachine::heartbeat() const
+{
+    if (std::holds_alternative<Panning>(state_)) {
+        return event(wire::GesturePhase::Update);
+    }
+    if (const auto *pinching = std::get_if<Pinching>(&state_)) {
+        return event(wire::GesturePhase::Update, 0.0F, 0.0F, pinching->scale);
+    }
+    return std::nullopt;
 }
 
 bool GestureMachine::active() const noexcept

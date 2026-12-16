@@ -134,6 +134,7 @@ private:
   float pinchScale_ = 1.0F;
   bool pinchActive_ = false;
   QTimer resizeTimer_;
+  QTimer gestureHeartbeatTimer_;
   std::function<void()> fullscreenToggleHandler_;
   QLabel *scanoutError_ = nullptr;
   QCursor guestCursor_;
