@@ -30,6 +30,14 @@ namespace Win10Bridge
         private long successfulInjections_;
         private long failedInjections_;
         private long watchdogReleases_;
+        private long lastGestureFrameTicks_;
+        private long gestureFramesWindow_;
+        private long gestureFrameMaxGapTicks_;
+        private long lastInjectionTicks_;
+        private long injectionWindowCalls_;
+        private long injectionWindowApiTicks_;
+        private long injectionWindowMaxApiTicks_;
+        private long injectionWindowMaxGapTicks_;
         private bool ignoredUpdateLogged_;
         private volatile bool stopping_;
 
@@ -204,6 +212,16 @@ namespace Win10Bridge
         {
             if (message.Type == WireMessageType.TouchGesture)
             {
+                long frameTicks = Stopwatch.GetTimestamp();
+                long previousFrameTicks =
+                    Interlocked.Exchange(ref lastGestureFrameTicks_, frameTicks);
+                if (previousFrameTicks != 0)
+                {
+                    UpdateMaximum(
+                        ref gestureFrameMaxGapTicks_,
+                        frameTicks - previousFrameTicks);
+                }
+                Interlocked.Increment(ref gestureFramesWindow_);
                 lock (gestureLock_)
                 {
                     lastGestureTicks_ = Stopwatch.GetTimestamp();
@@ -301,13 +319,41 @@ namespace Win10Bridge
 
             long now = Stopwatch.GetTimestamp();
             long last = Interlocked.Read(ref lastDiagnosticsTicks_);
-            if ((now - last) * 1000L / Stopwatch.Frequency < 30000L
+            long windowTicks = now - last;
+            if (windowTicks * 1000L / Stopwatch.Frequency < 10000L
                 || Interlocked.CompareExchange(
                     ref lastDiagnosticsTicks_, now, last) != last)
             {
                 return;
             }
 
+            long frames = Interlocked.Exchange(ref gestureFramesWindow_, 0);
+            long maxFrameGapTicks =
+                Interlocked.Exchange(ref gestureFrameMaxGapTicks_, 0);
+            long calls = Interlocked.Exchange(ref injectionWindowCalls_, 0);
+            long apiTicks = Interlocked.Exchange(ref injectionWindowApiTicks_, 0);
+            long maxApiTicks =
+                Interlocked.Exchange(ref injectionWindowMaxApiTicks_, 0);
+            long maxGapTicks =
+                Interlocked.Exchange(ref injectionWindowMaxGapTicks_, 0);
+            double elapsedSeconds =
+                (double)windowTicks / Stopwatch.Frequency;
+            double meanApiMilliseconds = calls == 0
+                ? 0.0
+                : apiTicks * 1000.0 / Stopwatch.Frequency / calls;
+            Trace.TraceInformation(
+                "Gesture arrival window: " + frames + " VQT1 frames at "
+                + (frames / elapsedSeconds).ToString("F1")
+                + " frames/s; max frame gap "
+                + (maxFrameGapTicks * 1000.0 / Stopwatch.Frequency).ToString("F1")
+                + " ms; injection calls " + calls + " at "
+                + (calls / elapsedSeconds).ToString("F1")
+                + " calls/s; InjectSyntheticPointerInput mean/max "
+                + meanApiMilliseconds.ToString("F3") + "/"
+                + (maxApiTicks * 1000.0 / Stopwatch.Frequency).ToString("F3")
+                + " ms; max inter-call gap "
+                + (maxGapTicks * 1000.0 / Stopwatch.Frequency).ToString("F1")
+                + " ms");
             Trace.TraceInformation(
                 "Touch injection totals: successful calls="
                 + Interlocked.Read(ref successfulInjections_)
@@ -344,7 +390,20 @@ namespace Win10Bridge
 
         private bool Inject(TouchPair contacts, uint flags)
         {
-            if (TouchInjector.Inject(contacts, flags))
+            long started = Stopwatch.GetTimestamp();
+            long previous = Interlocked.Exchange(ref lastInjectionTicks_, started);
+            if (previous != 0)
+            {
+                UpdateMaximum(ref injectionWindowMaxGapTicks_, started - previous);
+            }
+
+            long apiDurationTicks;
+            bool injected =
+                TouchInjector.Inject(contacts, flags, out apiDurationTicks);
+            Interlocked.Increment(ref injectionWindowCalls_);
+            Interlocked.Add(ref injectionWindowApiTicks_, apiDurationTicks);
+            UpdateMaximum(ref injectionWindowMaxApiTicks_, apiDurationTicks);
+            if (injected)
             {
                 Interlocked.Increment(ref successfulInjections_);
                 return true;
@@ -358,6 +417,21 @@ namespace Win10Bridge
                              + "," + contacts.Second.Y + "): "
                              + new Win32Exception(errorCode).Message);
             return false;
+        }
+
+        private static void UpdateMaximum(ref long target, long value)
+        {
+            long observed = Interlocked.Read(ref target);
+            while (value > observed)
+            {
+                long previous = Interlocked.CompareExchange(
+                    ref target, value, observed);
+                if (previous == observed)
+                {
+                    return;
+                }
+                observed = previous;
+            }
         }
 
         private static ScreenRect GetVirtualScreen()
@@ -588,12 +662,16 @@ namespace Win10Bridge
                 + Marshal.SizeOf(typeof(PointerTypeInfo)));
         }
 
-        internal static bool Inject(TouchPair pair, uint flags)
+        internal static bool Inject(
+            TouchPair pair, uint flags, out long apiDurationTicks)
         {
             var contacts = new PointerTypeInfo[2];
             contacts[0] = CreateContact(pair.First, 0, flags);
             contacts[1] = CreateContact(pair.Second, 1, flags);
-            return InjectSyntheticPointerInput(device_, contacts, 2);
+            long started = Stopwatch.GetTimestamp();
+            bool injected = InjectSyntheticPointerInput(device_, contacts, 2);
+            apiDurationTicks = Stopwatch.GetTimestamp() - started;
+            return injected;
         }
 
         internal static void Dispose()

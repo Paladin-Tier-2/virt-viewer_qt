@@ -95,8 +95,7 @@ DisplayWidget::~DisplayWidget() {
   if (firstDmaBufUpdate_ && lastDmaBufUpdate_ &&
       *lastDmaBufUpdate_ > *firstDmaBufUpdate_) {
     const double intervalSeconds =
-        std::chrono::duration<double>(*lastDmaBufUpdate_ -
-                                      *firstDmaBufUpdate_)
+        std::chrono::duration<double>(*lastDmaBufUpdate_ - *firstDmaBufUpdate_)
             .count();
     qInfo() << "DMA-BUF update rate:"
             << static_cast<double>(dmaBufUpdateCalls_ - 1) / intervalSeconds
@@ -123,7 +122,8 @@ DisplayWidget::~DisplayWidget() {
   }
 }
 
-QPointF DisplayWidget::normalizedGesturePosition(const QPointF &position) const {
+QPointF
+DisplayWidget::normalizedGesturePosition(const QPointF &position) const {
   const qreal normalizedX =
       width() > 0 ? position.x() / static_cast<qreal>(width()) : 0.5;
   const qreal normalizedY =
@@ -502,7 +502,9 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 
 bool DisplayWidget::event(QEvent *event) {
   if (event->type() == QEvent::NativeGesture) {
+    const auto handlerStarted = std::chrono::steady_clock::now();
     auto *gesture = static_cast<QNativeGestureEvent *>(event);
+    const bool zoomUpdate = gesture->gestureType() == Qt::ZoomNativeGesture;
     const QPointF delta = gesture->delta();
     const QPointF anchor = normalizedGesturePosition(gesture->position());
     switch (gesture->gestureType()) {
@@ -512,8 +514,8 @@ bool DisplayWidget::event(QEvent *event) {
       }
       const qreal factor = 1.0 + gesture->value();
       if (std::isfinite(factor) && factor > 0.0) {
-        pinchScale_ = std::clamp(
-            pinchScale_ * static_cast<float>(factor), 0.01F, 100.0F);
+        pinchScale_ =
+            std::clamp(pinchScale_ * static_cast<float>(factor), 0.01F, 100.0F);
         pinchActive_ = true;
         sendGestures(gestures_.onPinch(
             wire::GesturePhase::Update, static_cast<float>(delta.x()),
@@ -521,19 +523,23 @@ bool DisplayWidget::event(QEvent *event) {
             static_cast<float>(anchor.x()), static_cast<float>(anchor.y())));
       }
       event->accept();
+      recordNativeGestureEvent(handlerStarted, zoomUpdate);
       return true;
     }
     case Qt::EndNativeGesture:
       if (!pinchActive_) {
+        recordNativeGestureEvent(handlerStarted, zoomUpdate);
         return QOpenGLWidget::event(event);
       }
-      sendGestures(gestures_.onPinch(
-          wire::GesturePhase::End, 0.0F, 0.0F, pinchScale_));
+      sendGestures(
+          gestures_.onPinch(wire::GesturePhase::End, 0.0F, 0.0F, pinchScale_));
       pinchScale_ = 1.0F;
       pinchActive_ = false;
       event->accept();
+      recordNativeGestureEvent(handlerStarted, zoomUpdate);
       return true;
     default:
+      recordNativeGestureEvent(handlerStarted, zoomUpdate);
       return QOpenGLWidget::event(event);
     }
   }
@@ -543,6 +549,110 @@ bool DisplayWidget::event(QEvent *event) {
   }
 #endif
   return QOpenGLWidget::event(event);
+}
+
+void DisplayWidget::recordNativeGestureEvent(
+    std::chrono::steady_clock::time_point started, bool zoomUpdate) {
+  using Clock = std::chrono::steady_clock;
+  const auto completed = Clock::now();
+  const auto handlerNanoseconds = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(completed - started)
+          .count());
+  if (nativeGestureEvents_ == 0) {
+    nativeGestureWindowStart_ = started;
+    lastNativeGestureEvent_ = Clock::time_point{};
+  }
+  if (lastNativeGestureEvent_ != Clock::time_point{}) {
+    const auto gapNanoseconds = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            completed - lastNativeGestureEvent_)
+            .count());
+    maxNativeGestureGapNanoseconds_ =
+        std::max(maxNativeGestureGapNanoseconds_, gapNanoseconds);
+  }
+  lastNativeGestureEvent_ = completed;
+  ++nativeGestureEvents_;
+  if (zoomUpdate) {
+    ++nativeZoomUpdates_;
+  }
+  nativeGestureHandlerNanoseconds_ += handlerNanoseconds;
+  maxNativeGestureHandlerNanoseconds_ =
+      std::max(maxNativeGestureHandlerNanoseconds_, handlerNanoseconds);
+
+  const auto windowNanoseconds =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          completed - nativeGestureWindowStart_)
+          .count();
+  if (windowNanoseconds < 10'000'000'000LL) {
+    return;
+  }
+
+  const double seconds = static_cast<double>(windowNanoseconds) / 1.0e9;
+  qInfo() << "Qt native gesture window:" << nativeGestureEvents_ << "events at"
+          << static_cast<double>(nativeGestureEvents_) / seconds
+          << "Hz; zoom updates"
+          << static_cast<double>(nativeZoomUpdates_) / seconds
+          << "Hz; mean/max handler"
+          << static_cast<double>(nativeGestureHandlerNanoseconds_) /
+                 static_cast<double>(nativeGestureEvents_) / 1.0e6
+          << "/"
+          << static_cast<double>(maxNativeGestureHandlerNanoseconds_) / 1.0e6
+          << "ms; max event gap"
+          << static_cast<double>(maxNativeGestureGapNanoseconds_) / 1.0e6
+          << "ms";
+  nativeGestureWindowStart_ = completed;
+  lastNativeGestureEvent_ = completed;
+  nativeGestureEvents_ = 0;
+  nativeZoomUpdates_ = 0;
+  nativeGestureHandlerNanoseconds_ = 0;
+  maxNativeGestureHandlerNanoseconds_ = 0;
+  maxNativeGestureGapNanoseconds_ = 0;
+}
+
+void DisplayWidget::reportDmaBufPerformance() {
+  using Clock = std::chrono::steady_clock;
+  const auto now = Clock::now();
+  const auto windowNanoseconds =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          now - dmaBufMetricsWindowStart_)
+          .count();
+  if (windowNanoseconds < 10'000'000'000LL) {
+    return;
+  }
+
+  const double seconds = static_cast<double>(windowNanoseconds) / 1.0e9;
+  const auto updateCalls = dmaBufUpdateCalls_ - lastReportedDmaBufUpdateCalls_;
+  const auto renderedUpdates =
+      dmaBufUpdatesRendered_ - lastReportedDmaBufUpdatesRendered_;
+  const auto paintCpuTime =
+      paintCpuTimeNanoseconds_ - lastReportedPaintCpuTimeNanoseconds_;
+  const auto paintCpuSamples = paintCpuSamples_ - lastReportedPaintCpuSamples_;
+  const auto glFinishTime =
+      glFinishTimeNanoseconds_ - lastReportedGlFinishTimeNanoseconds_;
+  const auto glFinishSamples = glFinishSamples_ - lastReportedGlFinishSamples_;
+  qInfo() << "DMA-BUF window:" << updateCalls << "updates at"
+          << static_cast<double>(updateCalls) / seconds << "Hz;"
+          << renderedUpdates << "synchronous renders; mean paintGL CPU"
+          << (paintCpuSamples == 0
+                  ? 0.0
+                  : static_cast<double>(paintCpuTime) /
+                        static_cast<double>(paintCpuSamples) / 1.0e6)
+          << "ms; mean/max glFinish"
+          << (glFinishSamples == 0
+                  ? 0.0
+                  : static_cast<double>(glFinishTime) /
+                        static_cast<double>(glFinishSamples) / 1.0e6)
+          << "/" << static_cast<double>(maxGlFinishWindowNanoseconds_) / 1.0e6
+          << "ms";
+
+  dmaBufMetricsWindowStart_ = now;
+  lastReportedDmaBufUpdateCalls_ = dmaBufUpdateCalls_;
+  lastReportedDmaBufUpdatesRendered_ = dmaBufUpdatesRendered_;
+  lastReportedPaintCpuTimeNanoseconds_ = paintCpuTimeNanoseconds_;
+  lastReportedPaintCpuSamples_ = paintCpuSamples_;
+  lastReportedGlFinishTimeNanoseconds_ = glFinishTimeNanoseconds_;
+  lastReportedGlFinishSamples_ = glFinishSamples_;
+  maxGlFinishWindowNanoseconds_ = 0;
 }
 
 void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
@@ -587,6 +697,9 @@ void DisplayWidget::consumeDmaBufUpdate() {
   const auto consume = [this] {
     const auto now = std::chrono::steady_clock::now();
     ++dmaBufUpdateCalls_;
+    if (dmaBufUpdateCalls_ == 1) {
+      dmaBufMetricsWindowStart_ = now;
+    }
     if (!firstDmaBufUpdate_) {
       firstDmaBufUpdate_ = now;
     }
@@ -641,14 +754,18 @@ void DisplayWidget::consumeDmaBufUpdate() {
     if (rendered) {
       const auto finishStart = std::chrono::steady_clock::now();
       gl_->glFinish();
-      glFinishTimeNanoseconds_ += static_cast<std::uint64_t>(
+      const auto finishNanoseconds = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(
               std::chrono::steady_clock::now() - finishStart)
               .count());
+      glFinishTimeNanoseconds_ += finishNanoseconds;
+      maxGlFinishWindowNanoseconds_ =
+          std::max(maxGlFinishWindowNanoseconds_, finishNanoseconds);
       ++glFinishSamples_;
       ++dmaBufUpdatesRendered_;
     }
     doneCurrent();
+    reportDmaBufPerformance();
     if (!rendered) {
       const QString message =
           QStringLiteral("Qt did not paint the QEMU DMA-BUF update.");
@@ -733,13 +850,13 @@ void DisplayWidget::updateSoftware(int x, int y, int width, int height,
   const auto bytesPerPixel = scanout::softwareBytesPerPixel(format);
   if (software == nullptr || !imageFormat || !bytesPerPixel ||
       software->image.format() != *imageFormat ||
-      !scanout::updateRegionFits(x, y, width, height,
-                                 static_cast<std::uint32_t>(software->image.width()),
-                                 static_cast<std::uint32_t>(software->image.height())) ||
-      !scanout::packedBufferFits(static_cast<std::uint32_t>(width),
-                                 static_cast<std::uint32_t>(height), stride,
-                                 *bytesPerPixel, scanout::MaxBufferBytes,
-                                 data.size())) {
+      !scanout::updateRegionFits(
+          x, y, width, height,
+          static_cast<std::uint32_t>(software->image.width()),
+          static_cast<std::uint32_t>(software->image.height())) ||
+      !scanout::packedBufferFits(
+          static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+          stride, *bytesPerPixel, scanout::MaxBufferBytes, data.size())) {
     qWarning() << "Rejected invalid QEMU software update";
     return;
   }

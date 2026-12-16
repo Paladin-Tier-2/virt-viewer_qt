@@ -7,6 +7,8 @@
 #include <QObject>
 #include <QTimer>
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 
 class QClipboard;
@@ -39,6 +41,14 @@ private:
   QClipboard *clipboard_ = nullptr;
   QByteArray lastReceivedClipboardDigest_;
   bool connectionFailureLogged_ = false;
+  std::chrono::steady_clock::time_point gestureMetricsStart_;
+  std::chrono::steady_clock::time_point lastGestureSend_;
+  std::uint64_t gestureFrames_ = 0;
+  std::uint64_t gestureSendFailures_ = 0;
+  std::uint64_t gestureSendTimeNanoseconds_ = 0;
+  std::uint64_t maxGestureSendTimeNanoseconds_ = 0;
+  std::uint64_t maxGestureSendGapNanoseconds_ = 0;
+  qint64 maxGestureQueueBytes_ = 0;
 };
 
 } // namespace vqt
