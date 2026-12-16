@@ -38,6 +38,10 @@ int main(int argc, char *argv[]) {
       {QStringLiteral("u"), QStringLiteral("uri")},
       QStringLiteral("Libvirt connection URI"), QStringLiteral("uri"),
       QStringLiteral("qemu:///system"));
+  const QCommandLineOption syntheticTouchOption(
+      QStringLiteral("enable-synthetic-touch"),
+      QStringLiteral("Enable legacy touchscreen gesture injection (experimental)"));
+  parser.addOption(syntheticTouchOption);
   parser.addOption(domainOption);
   parser.addOption(uriOption);
   parser.process(app);
@@ -53,6 +57,7 @@ int main(int argc, char *argv[]) {
         graphicsFd, display->listenerCallbacks());
     display->setQemuClient(client.get());
     display->setBridgeClient(&bridge);
+    display->setSyntheticTouchEnabled(parser.isSet(syntheticTouchOption));
     vqt::MainWindow window(display);
     window.show();
     const int result = app.exec();

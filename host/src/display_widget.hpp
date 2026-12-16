@@ -45,6 +45,7 @@ public:
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
   void setBridgeClient(BridgeClient *client) noexcept;
+  void setSyntheticTouchEnabled(bool enabled) noexcept;
   void setFullscreenToggleHandler(std::function<void()> handler);
 
 protected:
@@ -128,6 +129,8 @@ private:
   GestureMachine gestures_;
   float pinchScale_ = 1.0F;
   bool pinchActive_ = false;
+  bool syntheticTouchEnabled_ = false;
+  QPoint touchpadWheelRemainder_;
   QTimer resizeTimer_;
   QTimer gestureHeartbeatTimer_;
   std::function<void()> fullscreenToggleHandler_;

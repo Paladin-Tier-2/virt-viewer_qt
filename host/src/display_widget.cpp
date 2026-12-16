@@ -183,6 +183,10 @@ void DisplayWidget::setBridgeClient(BridgeClient *client) noexcept {
   bridgeClient_ = client;
 }
 
+void DisplayWidget::setSyntheticTouchEnabled(bool enabled) noexcept {
+  syntheticTouchEnabled_ = enabled;
+}
+
 void DisplayWidget::setFullscreenToggleHandler(std::function<void()> handler) {
   fullscreenToggleHandler_ = std::move(handler);
 }
@@ -382,8 +386,9 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
   const QInputDevice *device = event->device();
-  if (device != nullptr &&
-      device->type() == QInputDevice::DeviceType::TouchPad) {
+  const bool isTouchpad = device != nullptr &&
+      device->type() == QInputDevice::DeviceType::TouchPad;
+  if (isTouchpad && syntheticTouchEnabled_) {
     const QPoint delta = event->pixelDelta();
     const QPointF anchor = normalizedGesturePosition(event->position());
     sendGestures(gestures_.onTouchpadScroll(
@@ -394,7 +399,22 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
     return;
   }
 
-  const QPoint delta = event->angleDelta();
+  QPoint delta = event->angleDelta();
+  if (isTouchpad) {
+    // Convert fractional wheel angles into conventional 120-unit detents.
+    touchpadWheelRemainder_ += delta;
+    delta = QPoint(touchpadWheelRemainder_.x() / 120,
+                   touchpadWheelRemainder_.y() / 120);
+    touchpadWheelRemainder_ -= delta * 120;
+    for (int y = delta.y(); y != 0; y += y > 0 ? -1 : 1) {
+      sendWheelButton(y > 0 ? 3 : 4);
+    }
+    for (int x = delta.x(); x != 0; x += x > 0 ? -1 : 1) {
+      sendWheelButton(x < 0 ? 7 : 8);
+    }
+    event->accept();
+    return;
+  }
   if (delta.y() > 0) {
     sendWheelButton(3);
   } else if (delta.y() < 0) {
@@ -431,6 +451,10 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 
 bool DisplayWidget::event(QEvent *event) {
   if (event->type() == QEvent::NativeGesture) {
+    if (!syntheticTouchEnabled_) {
+      event->accept();
+      return true;
+    }
     const auto handlerStarted = std::chrono::steady_clock::now();
     auto *gesture = static_cast<QNativeGestureEvent *>(event);
     const bool zoomUpdate = gesture->gestureType() == Qt::ZoomNativeGesture;
