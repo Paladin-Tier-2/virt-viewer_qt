@@ -16,6 +16,8 @@ add_library(vqt_core STATIC
     host/src/qemu_protocol.cpp
     host/src/wire.cpp
     host/src/gesture.cpp
+    host/src/ptp_model.cpp
+    host/src/ptp_wire.cpp
     host/src/keymap.cpp
     host/src/scanout.cpp
 )
@@ -28,6 +30,7 @@ add_executable(virt-viewer-qt
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
     host/src/bridge_client.cpp
+    host/src/ptp_relay.cpp
     host/src/display_widget.cpp
     host/src/dmabuf_snapshot.cpp
     host/src/fullscreen_texture_renderer.cpp
@@ -60,7 +63,7 @@ endforeach()
 include(CTest)
 
 if(BUILD_TESTING)
-    foreach(test_name IN ITEMS wire gesture keymap scanout dbus_peer qemu_protocol)
+    foreach(test_name IN ITEMS wire gesture keymap scanout dbus_peer qemu_protocol ptp_wire ptp_model)
         add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
         target_link_libraries(test_${test_name} PRIVATE vqt_core)
         if(test_name STREQUAL "scanout")

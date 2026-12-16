@@ -1,5 +1,6 @@
 #include "display_widget.hpp"
 #include "bridge_client.hpp"
+#include "ptp_relay.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
 
@@ -385,6 +386,10 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
+  if (ptpRelay_ && ptpRelay_->wheel(event)) {
+    event->accept();
+    return;
+  }
   const QInputDevice *device = event->device();
   const bool isTouchpad = device != nullptr &&
       device->type() == QInputDevice::DeviceType::TouchPad;
@@ -429,6 +434,9 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
 }
 
 void DisplayWidget::focusOutEvent(QFocusEvent *event) {
+  if (ptpRelay_) {
+    ptpRelay_->cancel();
+  }
   if (qemuClient_ != nullptr) {
     for (const QNumber qnumber : pressedKeys_.releaseAll()) {
       qemuClient_->sendKey(qnumber, false);
@@ -443,6 +451,9 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
 }
 
 void DisplayWidget::leaveEvent(QEvent *event) {
+  if (ptpRelay_) {
+    ptpRelay_->cancel();
+  }
   sendGestures(gestures_.onFocusLost());
   pinchScale_ = 1.0F;
   pinchActive_ = false;
@@ -450,6 +461,11 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 }
 
 bool DisplayWidget::event(QEvent *event) {
+  if (event->type() == QEvent::NativeGesture && ptpRelay_ &&
+      ptpRelay_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
+    event->accept();
+    return true;
+  }
   if (event->type() == QEvent::NativeGesture) {
     if (!syntheticTouchEnabled_) {
       event->accept();

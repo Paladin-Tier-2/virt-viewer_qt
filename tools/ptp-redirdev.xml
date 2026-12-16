@@ -1,0 +1,5 @@
+<redirdev bus='usb' type='tcp'>
+  <source mode='bind' host='127.0.0.1' service='47292'/>
+  <protocol type='raw'/>
+  <alias name='ua-vqt-ptp-poc'/>
+</redirdev>

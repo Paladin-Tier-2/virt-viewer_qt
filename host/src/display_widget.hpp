@@ -35,6 +35,7 @@ class QNativeGestureEvent;
 namespace vqt {
 
 class BridgeClient;
+class PtpRelay;
 class FullscreenTextureRenderer;
 
 class DisplayWidget final : public QOpenGLWidget {
@@ -45,6 +46,7 @@ public:
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
   void setBridgeClient(BridgeClient *client) noexcept;
+  void setPtpRelay(PtpRelay *relay) noexcept { ptpRelay_ = relay; }
   void setSyntheticTouchEnabled(bool enabled) noexcept;
   void setFullscreenToggleHandler(std::function<void()> handler);
 
@@ -111,6 +113,7 @@ private:
 
   QemuDbusClient *qemuClient_ = nullptr;
   BridgeClient *bridgeClient_ = nullptr;
+  PtpRelay *ptpRelay_ = nullptr;
   QOpenGLFunctions *gl_ = nullptr;
   std::unique_ptr<FullscreenTextureRenderer> renderer_;
   EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;

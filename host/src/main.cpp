@@ -1,5 +1,6 @@
 #include "display_widget.hpp"
 #include "bridge_client.hpp"
+#include "ptp_relay.hpp"
 #include "libvirt_fd.hpp"
 #include "main_window.hpp"
 #include "qemu_dbus.hpp"
@@ -42,16 +43,35 @@ int main(int argc, char *argv[]) {
       QStringLiteral("enable-synthetic-touch"),
       QStringLiteral("Enable legacy touchscreen gesture injection (experimental)"));
   parser.addOption(syntheticTouchOption);
+  const QCommandLineOption ptpRelayOption(
+      QStringLiteral("ptp-relay"), QStringLiteral("Enable the experimental native PTP relay"));
+  const QCommandLineOption invertPtpScrollOption(
+      QStringLiteral("invert-ptp-scroll"), QStringLiteral("Reverse experimental PTP scroll direction"));
+  const QCommandLineOption logPtpOption(
+      QStringLiteral("log-ptp-gestures"), QStringLiteral("Log experimental PTP input events"));
+  parser.addOption(ptpRelayOption);
+  parser.addOption(invertPtpScrollOption);
+  parser.addOption(logPtpOption);
   parser.addOption(domainOption);
   parser.addOption(uriOption);
   parser.process(app);
+  if (parser.isSet(ptpRelayOption) && parser.isSet(syntheticTouchOption)) {
+    std::cerr << "Choose either --ptp-relay or --enable-synthetic-touch, not both\n";
+    return 2;
+  }
 
   try {
     const std::string domainName = parser.value(domainOption).toStdString();
     const int graphicsFd = vqt::openLibvirtGraphicsFd(
         parser.value(uriOption).toStdString(), domainName);
     std::clog << "Acquired libvirt graphics FD for " << domainName << '\n';
+    std::unique_ptr<vqt::PtpRelay> ptpRelay;
+    if (parser.isSet(ptpRelayOption)) {
+      ptpRelay = std::make_unique<vqt::PtpRelay>(
+          parser.isSet(invertPtpScrollOption), parser.isSet(logPtpOption));
+    }
     auto *display = new vqt::DisplayWidget();
+    display->setPtpRelay(ptpRelay.get());
     vqt::BridgeClient bridge;
     auto client = std::make_unique<vqt::QemuDbusClient>(
         graphicsFd, display->listenerCallbacks());
@@ -63,6 +83,10 @@ int main(int argc, char *argv[]) {
     const int result = app.exec();
     display->setQemuClient(nullptr);
     display->setBridgeClient(nullptr);
+    if (ptpRelay) {
+      ptpRelay->cancel();
+      display->setPtpRelay(nullptr);
+    }
     client.reset();
     return result;
   } catch (const std::exception &error) {
