@@ -81,13 +81,13 @@ static void ptp_wake(void *opaque)
 /* Preserve the prototype's paced reports, including down/up transitions. */
 static void ptp_schedule(USBPtpState *s)
 {
-    if (!s->count) {
+    if (!s->count || !ptp_ready(s)) {
         timer_del(s->wake);
-    } else if (s->next_report_ns <= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) {
-        timer_del(s->wake);
-        ptp_wake(s);
     } else {
-        timer_mod_ns(s->wake, s->next_report_ns);
+        /* Defer the controller wakeup until after the queue update.
+         * usb_wakeup may synchronously enter the USB controller. */
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        timer_mod_ns(s->wake, MAX(now, s->next_report_ns));
     }
 }
 
@@ -133,6 +133,9 @@ static void ptp_cancel(USBPtpState *s)
 static void ptp_watchdog(void *opaque)
 {
     USBPtpState *s = opaque;
+    if (!s->count && !ptp_has_contacts(s->last_report)) {
+        return;
+    }
     qemu_log_mask(LOG_GUEST_ERROR, "usb-ptp: transport watchdog expired\n");
     ptp_cancel(s);
     qemu_chr_fe_disconnect(&s->chr);
@@ -167,6 +170,9 @@ static void ptp_control(USBDevice *dev, USBPacket *p, int request,
     int ret = usb_desc_handle_control(dev, p, request, value, index,
                                       length, data);
     if (ret >= 0) {
+        if (request == (DeviceOutRequest | USB_REQ_SET_CONFIGURATION)) {
+            ptp_reset(dev);
+        }
         return;
     }
     if (index != 0) {
@@ -319,9 +325,9 @@ static void ptp_read(void *opaque, const uint8_t *data, int len)
         if (!ptp_ready(s)) {
             continue; /* Guest has not enabled the digitizer yet. */
         }
-        ptp_enqueue(s, report);
         timer_mod(s->watchdog, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
                   s->watchdog_ms);
+        ptp_enqueue(s, report);
     }
 }
 
@@ -334,7 +340,7 @@ static void ptp_event(void *opaque, QEMUChrEvent event)
         s->rx_len = 0;
         ptp_config(hello, s->width_mm, s->height_mm, s->resolution);
         /* Tiny nonblocking greeting; a short write fails the connection. */
-        if (qemu_chr_fe_write(&s->chr, hello, sizeof(hello)) != sizeof(hello)) {
+        if (qemu_chr_fe_write(&s->chr, hello, PTP_CONFIG_SIZE) != PTP_CONFIG_SIZE) {
             qemu_chr_fe_disconnect(&s->chr);
         }
     } else if (event == CHR_EVENT_CLOSED) {
