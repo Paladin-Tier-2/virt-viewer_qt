@@ -30,6 +30,7 @@ add_executable(virt-viewer-qt
     host/src/bridge_client.cpp
     host/src/display_widget.cpp
     host/src/dmabuf_snapshot.cpp
+    host/src/fullscreen_texture_renderer.cpp
     host/src/main_window.cpp
 )
 target_compile_definitions(virt-viewer-qt PRIVATE QT_NO_KEYWORDS)
