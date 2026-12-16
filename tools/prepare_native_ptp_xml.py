@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a candidate libvirt XML; never modify a domain or start a VM."""
 import argparse
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -9,7 +10,9 @@ QEMU = "http://libvirt.org/schemas/domain/qemu/1.0"
 
 def prepare(source: Path, emulator: Path, port: int) -> str:
     for _, (prefix, uri) in ET.iterparse(source, events=("start-ns",)):
-        ET.register_namespace(prefix, uri)
+        # ElementTree reserves ns0, ns1, ... for generated prefixes.
+        if not re.fullmatch(r"ns\d+", prefix):
+            ET.register_namespace(prefix, uri)
     ET.register_namespace("qemu", QEMU)
     domain = ET.parse(source).getroot()
     devices = domain.find("devices")
