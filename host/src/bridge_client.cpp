@@ -318,6 +318,10 @@ void BridgeClient::clipboardChanged() {
 
   if (mimeData->hasText()) {
     const QByteArray text = mimeData->text().toUtf8();
+    if (text.isEmpty()) {
+      lastReceivedClipboardDigest_.clear();
+      return;
+    }
     if (digestText(text) == lastReceivedClipboardDigest_) {
       return;
     }

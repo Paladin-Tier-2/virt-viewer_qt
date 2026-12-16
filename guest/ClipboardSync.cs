@@ -74,6 +74,12 @@ namespace Win10Bridge
 
             if (message.Type == WireMessageType.ClipboardTextUtf8)
             {
+                // WinForms Clipboard.SetText rejects null and empty strings.
+                if (String.IsNullOrEmpty(message.Text))
+                {
+                    lastReceivedDigest_ = null;
+                    return;
+                }
                 byte[] text = Encoding.UTF8.GetBytes(message.Text);
                 lastReceivedDigest_ = DigestText(text);
                 try
@@ -182,6 +188,11 @@ namespace Win10Bridge
                 if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
                 {
                     string text = Clipboard.GetText(TextDataFormat.UnicodeText);
+                    if (String.IsNullOrEmpty(text))
+                    {
+                        lastReceivedDigest_ = null;
+                        return;
+                    }
                     byte[] bytes = Encoding.UTF8.GetBytes(text);
                     if (bytes.Length > Wire.MaxTextBytes)
                     {
