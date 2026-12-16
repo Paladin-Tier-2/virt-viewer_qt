@@ -49,14 +49,22 @@ int main(int argc, char *argv[]) {
       QStringLiteral("invert-ptp-scroll"), QStringLiteral("Reverse experimental PTP scroll direction"));
   const QCommandLineOption logPtpOption(
       QStringLiteral("log-ptp-gestures"), QStringLiteral("Log experimental PTP input events"));
+  const QCommandLineOption nativePtpOption(
+      QStringLiteral("ptp-native"), QStringLiteral("Connect to native QEMU usb-ptp"));
+  const QCommandLineOption ptpConfigOption(
+      QStringLiteral("ptp-config"), QStringLiteral("PTP settings INI file"), QStringLiteral("path"));
+  parser.addOption(nativePtpOption);
+  parser.addOption(ptpConfigOption);
   parser.addOption(ptpRelayOption);
   parser.addOption(invertPtpScrollOption);
   parser.addOption(logPtpOption);
   parser.addOption(domainOption);
   parser.addOption(uriOption);
   parser.process(app);
-  if (parser.isSet(ptpRelayOption) && parser.isSet(syntheticTouchOption)) {
-    std::cerr << "Choose either --ptp-relay or --enable-synthetic-touch, not both\n";
+  const int inputBackends = int(parser.isSet(ptpRelayOption)) +
+      int(parser.isSet(nativePtpOption)) + int(parser.isSet(syntheticTouchOption));
+  if (inputBackends > 1) {
+    std::cerr << "Choose one of --ptp-native, --ptp-relay or --enable-synthetic-touch\n";
     return 2;
   }
 
@@ -66,9 +74,10 @@ int main(int argc, char *argv[]) {
         parser.value(uriOption).toStdString(), domainName);
     std::clog << "Acquired libvirt graphics FD for " << domainName << '\n';
     std::unique_ptr<vqt::PtpRelay> ptpRelay;
-    if (parser.isSet(ptpRelayOption)) {
+    if (parser.isSet(ptpRelayOption) || parser.isSet(nativePtpOption)) {
       ptpRelay = std::make_unique<vqt::PtpRelay>(
-          parser.isSet(invertPtpScrollOption), parser.isSet(logPtpOption));
+          parser.isSet(invertPtpScrollOption), parser.isSet(logPtpOption),
+          parser.isSet(nativePtpOption), parser.value(ptpConfigOption));
     }
     auto *display = new vqt::DisplayWidget();
     display->setPtpRelay(ptpRelay.get());
@@ -94,3 +103,4 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 }
+

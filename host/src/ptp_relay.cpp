@@ -6,6 +6,10 @@
 #include <QInputDevice>
 #include <QNativeGestureEvent>
 #include <QStandardPaths>
+#include <QSettings>
+#include <QFileInfo>
+#include <QElapsedTimer>
+#include <QHostAddress>
 #include <QWheelEvent>
 
 #include <chrono>
@@ -16,38 +20,119 @@ namespace vqt {
 namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
 
-ptp::ModelConfig modelConfig(bool invertScroll) {
-    ptp::ModelConfig config{.invertScroll = invertScroll};
-    const QByteArray value = qgetenv("VQT_PTP_PAN_GAIN");
-    if (value.isNull()) {
-        return config;
-    }
+ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
+    ptp::ModelConfig config{};
+    const auto value = qEnvironmentVariableIsSet("VQT_PTP_PAN_GAIN")
+        ? QString::fromUtf8(qgetenv("VQT_PTP_PAN_GAIN"))
+        : settings.value(QStringLiteral("pan/gain"), 0.16).toString();
     bool ok = false;
     const float gain = value.toFloat(&ok);
     if (!ok || !std::isfinite(gain) || gain < 0.02F || gain > 0.5F) {
-        throw std::runtime_error("VQT_PTP_PAN_GAIN must be a number in [0.02, 0.5] mm/px");
+        throw std::runtime_error("PTP pan gain must be a number in [0.02, 0.5] mm/px");
     }
     config.panGainMmPerPx = gain;
+    const auto inverted = settings.value(QStringLiteral("pan/invert_scroll"), false)
+                              .toString().toLower();
+    if (inverted != QStringLiteral("true") && inverted != QStringLiteral("false")) {
+        throw std::runtime_error("PTP invert_scroll must be true or false");
+    }
+    config.invertScroll = invertScroll || inverted == QStringLiteral("true");
     return config;
+}
+
+unsigned readU16(const QByteArray &data, int offset) {
+    return static_cast<unsigned char>(data[offset]) |
+           (static_cast<unsigned char>(data[offset+1]) << 8);
+}
+
+void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
+    QByteArray hello;
+    QElapsedTimer timer;
+    timer.start();
+    while (hello.size() < 12) {
+        hello += transport.read(12 - hello.size());
+        if (hello.size() == 12) {
+            break;
+        }
+        const auto remaining = 2000 - timer.elapsed();
+        if (remaining <= 0 || !transport.waitForReadyRead(static_cast<int>(remaining))) {
+            throw std::runtime_error("Native QEMU PTP configuration handshake timed out");
+        }
+    }
+    if (hello.left(6) != QByteArray("PTPC\1\0", 6)) {
+        throw std::runtime_error("Invalid native QEMU PTP configuration handshake");
+    }
+    const unsigned w = readU16(hello, 6), h = readU16(hello, 8), r = readU16(hello, 10);
+    if (w < 120 || w > 1600 || h < 120 || h > 1600 || r < 1 || r > 100 ||
+        w*r > 32767 || h*r > 32767) {
+        throw std::runtime_error("Invalid native QEMU PTP geometry");
+    }
+    config.widthMm = static_cast<float>(w);
+    config.heightMm = static_cast<float>(h);
+    config.maxX = static_cast<std::uint16_t>(w*r);
+    config.maxY = static_cast<std::uint16_t>(h*r);
 }
 }
 
-PtpRelay::PtpRelay(bool invertScroll, bool logGestures)
-    : model_(modelConfig(invertScroll)),
-      logGestures_(logGestures) {
-    const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (runtime.isEmpty()) {
-        throw std::runtime_error("PTP relay needs a user runtime directory");
+PtpRelay::PtpRelay(bool invertScroll, bool logGestures, bool native,
+                   const QString &configPath)
+    : logGestures_(logGestures) {
+    const auto path = configPath.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+              + QStringLiteral("/virt-viewer-qt/touchpad.ini")
+        : configPath;
+    if (!configPath.isEmpty() && !QFileInfo::exists(path)) {
+        throw std::runtime_error("PTP config file not found: " + path.toStdString());
     }
-    socket_.connectToServer(runtime + QStringLiteral("/vqt-ptp-relay.sock"));
-    if (!socket_.waitForConnected(1500)) {
-        throw std::runtime_error("Start tools/live_ptp_relay.py before using --ptp-relay: "
-                                 + socket_.errorString().toStdString());
-    }
-    connect(&socket_, &QLocalSocket::disconnected, this, [this] {
+    const QSettings settings(path, QSettings::IniFormat);
+    auto config = modelConfig(invertScroll, settings);
+    const auto nativePath = settings.value(QStringLiteral("native/socket")).toString();
+    tcp_ = native && nativePath.isEmpty();
+    const auto disconnected = [this] {
         reset();
-        qWarning() << "PTP relay disconnected; restart the experimental viewer to reconnect";
-    });
+        qWarning() << "PTP transport disconnected; restart the viewer to reconnect";
+    };
+    if (tcp_) {
+        bool ok = false;
+        const int port = settings.value(QStringLiteral("native/port"), 47293).toInt(&ok);
+        if (!ok || port < 1024 || port > 65535) {
+            throw std::runtime_error("Invalid native PTP port");
+        }
+        nativeSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
+        if (!nativeSocket_.waitForConnected(1500)) {
+            throw std::runtime_error("Native QEMU PTP connection failed: "
+                                     + nativeSocket_.errorString().toStdString());
+        }
+        nativeSocket_.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        transport_ = &nativeSocket_;
+        connect(&nativeSocket_, &QTcpSocket::disconnected, this, disconnected);
+    } else {
+        QString endpoint = nativePath;
+        if (!native) {
+            const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+            if (runtime.isEmpty()) {
+                throw std::runtime_error("PTP relay needs a user runtime directory");
+            }
+            endpoint = runtime + QStringLiteral("/vqt-ptp-relay.sock");
+        }
+        socket_.connectToServer(endpoint);
+        if (!socket_.waitForConnected(1500)) {
+            throw std::runtime_error((native ? "Native QEMU PTP socket failed: "
+                : "Start tools/live_ptp_relay.py before using --ptp-relay: ")
+                + socket_.errorString().toStdString());
+        }
+        transport_ = &socket_;
+        connect(&socket_, &QLocalSocket::disconnected, this, disconnected);
+    }
+    if (native) {
+        readNativeGeometry(*transport_, config);
+    }
+    if (settings.status() != QSettings::NoError) {
+        throw std::runtime_error("Unable to read PTP configuration");
+    }
+    model_ = ptp::PtpContactModel(config);
+    qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
+            << "mm, logical maxima" << config.maxX << config.maxY;
     keepalive_.setInterval(100);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
@@ -60,12 +145,14 @@ PtpRelay::PtpRelay(bool invertScroll, bool logGestures)
     inactivity_.setSingleShot(true);
     inactivity_.setInterval(750);
     connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
-    qInfo() << "Experimental PTP relay connected; pan gain="
+    qInfo() << (native ? "Native QEMU PTP connected; pan gain="
+                       : "Experimental PTP relay connected; pan gain=")
             << model_.config().panGainMmPerPx << "mm/px";
 }
 
 PtpRelay::~PtpRelay() {
     QObject::disconnect(&socket_, nullptr, this, nullptr);
+    QObject::disconnect(&nativeSocket_, nullptr, this, nullptr);
 }
 
 std::uint64_t PtpRelay::nowNs() {
@@ -81,7 +168,9 @@ void PtpRelay::reset() {
 }
 
 void PtpRelay::sendFrames(const std::vector<ptp::Frame>& frames) {
-    if (socket_.state() != QLocalSocket::ConnectedState) {
+    if (!transport_ ||
+        (tcp_ ? nativeSocket_.state() != QAbstractSocket::ConnectedState
+              : socket_.state() != QLocalSocket::ConnectedState)) {
         reset();
         return;
     }
@@ -89,10 +178,13 @@ void PtpRelay::sendFrames(const std::vector<ptp::Frame>& frames) {
         if (logGestures_ && frame.contactCount == 2) {
             const auto& a = frame.contacts[0];
             const auto& b = frame.contacts[1];
+            const auto &cfg = model_.config();
+            const auto marginX = std::lround(cfg.marginMm * cfg.maxX / cfg.widthMm);
+            const auto marginY = std::lround(cfg.marginMm * cfg.maxY / cfg.heightMm);
             const bool atHorizontalLimit =
-                a.x == 120 || b.x == ptp::DefaultMaxX - 120;
+                a.x == marginX || b.x == cfg.maxX - marginX;
             const bool atVerticalLimit =
-                a.y == 120 || a.y == ptp::DefaultMaxY - 120;
+                a.y == marginY || a.y == cfg.maxY - marginY;
             qInfo() << "[ptp] HID" << "ids=" << int(a.id) << int(b.id)
                     << "tip=" << a.tipSwitch << b.tipSwitch
                     << "confidence=" << a.confidence << b.confidence
@@ -100,19 +192,20 @@ void PtpRelay::sendFrames(const std::vector<ptp::Frame>& frames) {
                     << "x-limit=" << atHorizontalLimit
                     << "y-limit=" << atVerticalLimit;
         }
-        const auto encoded = ptp::encodeFrame(frame);
+        const auto encoded = ptp::encodeFrame(frame, model_.config().maxX,
+                                              model_.config().maxY);
         const auto* bytes = std::get_if<ptp::WireBytes>(&encoded);
-        if (!bytes || socket_.bytesToWrite() + static_cast<qint64>(ptp::FrameSize) > MaxQueuedBytes ||
-            socket_.write(reinterpret_cast<const char*>(bytes->data()),
+        if (!bytes || transport_->bytesToWrite() + static_cast<qint64>(ptp::FrameSize) > MaxQueuedBytes ||
+            transport_->write(reinterpret_cast<const char*>(bytes->data()),
                           static_cast<qint64>(bytes->size())) != static_cast<qint64>(bytes->size())) {
             qWarning() << "PTP relay rejected frame or exceeded queue limit";
-            socket_.abort();
+            if (tcp_) { nativeSocket_.abort(); } else { socket_.abort(); }
             reset();
             return;
         }
     }
     if (!frames.empty()) {
-        socket_.flush();
+        if (tcp_) { nativeSocket_.flush(); } else { socket_.flush(); }
     }
     if (model_.active()) {
         if (!keepalive_.isActive()) {
@@ -221,3 +314,4 @@ bool PtpRelay::nativeGesture(QNativeGestureEvent *event) {
 }
 
 } // namespace vqt
+

@@ -5,16 +5,19 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QTimer>
+#include <QTcpSocket>
+#include <QString>
 
 class QNativeGestureEvent;
 class QWheelEvent;
 
 namespace vqt {
 
-// Experimental transport to the verified standalone USB-redirection device.
+// Gesture routing shared by the standalone relay and native QEMU device.
 class PtpRelay final : public QObject {
 public:
-    explicit PtpRelay(bool invertScroll, bool logGestures);
+    explicit PtpRelay(bool invertScroll, bool logGestures,
+                      bool native = false, const QString &configPath = {});
     ~PtpRelay() override;
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
@@ -29,6 +32,9 @@ private:
 
     ptp::PtpContactModel model_;
     QLocalSocket socket_;
+    QTcpSocket nativeSocket_;
+    QIODevice *transport_ = nullptr;
+    bool tcp_ = false;
     QTimer keepalive_;
     QTimer noPhaseEnd_;
     QTimer inactivity_;
@@ -36,3 +42,4 @@ private:
 };
 
 } // namespace vqt
+
