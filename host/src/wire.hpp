@@ -24,6 +24,7 @@ enum class GesturePhase : std::uint8_t {
 
 struct TouchGesture {
     GesturePhase phase;
+    // Begin carries normalized anchor coordinates; other phases carry pixel deltas.
     float dxPx;
     float dyPx;
     float scale;
