@@ -4,7 +4,7 @@ namespace Win10Bridge
 {
     public struct ScreenRect
     {
-        public ScreenRect(int x, int y, int width, int height)
+        public ScreenRect(int x, int y, int width, int height) : this()
         {
             if (width < 9)
             {
@@ -47,7 +47,7 @@ namespace Win10Bridge
 
     public struct TouchPoint
     {
-        public TouchPoint(int x, int y)
+        public TouchPoint(int x, int y) : this()
         {
             X = x;
             Y = y;
@@ -59,7 +59,7 @@ namespace Win10Bridge
 
     public struct TouchPair
     {
-        public TouchPair(TouchPoint first, TouchPoint second)
+        public TouchPair(TouchPoint first, TouchPoint second) : this()
         {
             First = first;
             Second = second;

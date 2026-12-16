@@ -2,6 +2,7 @@
 
 #include "wire.hpp"
 
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -23,13 +24,16 @@ public:
         float anchorX = 0.0F,
         float anchorY = 0.0F);
     std::vector<wire::TouchGesture> onFocusLost();
+    std::optional<wire::TouchGesture> heartbeat() const;
 
     bool active() const noexcept;
 
 private:
     struct Idle {};
     struct Panning {};
-    struct Pinching {};
+    struct Pinching {
+        float scale;
+    };
 
     std::variant<Idle, Panning, Pinching> state_ = Idle{};
 };

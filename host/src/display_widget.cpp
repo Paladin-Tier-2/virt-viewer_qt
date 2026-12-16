@@ -63,10 +63,26 @@ DisplayWidget::DisplayWidget(QWidget *parent) : QOpenGLWidget(parent) {
   resizeTimer_.setSingleShot(true);
   resizeTimer_.setInterval(120);
   connect(&resizeTimer_, &QTimer::timeout, this, &DisplayWidget::submitUIInfo);
+  gestureHeartbeatTimer_.setInterval(100);
+  gestureHeartbeatTimer_.setTimerType(Qt::PreciseTimer);
+  connect(&gestureHeartbeatTimer_, &QTimer::timeout, this, [this] {
+    const auto heartbeat = gestures_.heartbeat();
+    if (!heartbeat) {
+      gestureHeartbeatTimer_.stop();
+      return;
+    }
+    if (bridgeClient_ == nullptr || !bridgeClient_->sendGesture(*heartbeat)) {
+      gestureHeartbeatTimer_.stop();
+      gestures_.onFocusLost();
+      pinchScale_ = 1.0F;
+      pinchActive_ = false;
+    }
+  });
 }
 
 DisplayWidget::~DisplayWidget() {
   resizeTimer_.stop();
+  gestureHeartbeatTimer_.stop();
   qInfo() << "Display backing summary: software frames="
           << paintedSoftwareFrames_ << "DMA-BUF frames=" << paintedDmaBufFrames_
           << "DMA-BUF import attempts=" << dmaBufImportAttempts_
@@ -933,6 +949,7 @@ void DisplayWidget::sendGestures(
     gestures_.onFocusLost();
     pinchScale_ = 1.0F;
     pinchActive_ = false;
+    gestureHeartbeatTimer_.stop();
     return;
   }
   for (const auto &gesture : gestures) {
@@ -940,8 +957,14 @@ void DisplayWidget::sendGestures(
       gestures_.onFocusLost();
       pinchScale_ = 1.0F;
       pinchActive_ = false;
+      gestureHeartbeatTimer_.stop();
       return;
     }
+  }
+  if (gestures_.active()) {
+    gestureHeartbeatTimer_.start();
+  } else {
+    gestureHeartbeatTimer_.stop();
   }
 }
 

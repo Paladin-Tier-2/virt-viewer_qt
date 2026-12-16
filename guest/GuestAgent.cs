@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -11,6 +12,10 @@ namespace Win10Bridge
     public sealed class GuestAgent : IDisposable
     {
         private const string DevicePath = @"\\.\Global\org.local.touchpad.0";
+        private const uint GenericRead = 0x80000000;
+        private const uint GenericWrite = 0x40000000;
+        private const uint OpenExisting = 3;
+        private const uint FileFlagOverlapped = 0x40000000;
         private readonly BlockingCollection<byte[]> outgoing_ =
             new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>(), 4);
         private readonly object streamLock_ = new object();
@@ -21,9 +26,18 @@ namespace Win10Bridge
         private readonly Timer watchdog_;
         private FileStream activeStream_;
         private long lastGestureTicks_;
-        private uint frameId_;
+        private long lastDiagnosticsTicks_;
+        private long successfulInjections_;
+        private long failedInjections_;
+        private long watchdogReleases_;
         private bool ignoredUpdateLogged_;
         private volatile bool stopping_;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(
+            string fileName, uint desiredAccess, uint shareMode,
+            IntPtr securityAttributes, uint creationDisposition,
+            uint flagsAndAttributes, IntPtr templateFile);
 
         public GuestAgent()
         {
@@ -33,6 +47,7 @@ namespace Win10Bridge
             writerThread_ = new Thread(WriteLoop);
             writerThread_.IsBackground = true;
             writerThread_.Name = "virtio-serial-writer";
+            lastDiagnosticsTicks_ = Stopwatch.GetTimestamp();
             watchdog_ = new Timer(CheckWatchdog, null, 50, 50);
         }
 
@@ -75,12 +90,15 @@ namespace Win10Bridge
                 FileStream stream = null;
                 try
                 {
-                    stream = new FileStream(DevicePath, FileMode.Open, FileAccess.ReadWrite,
-                                            FileShare.ReadWrite, 65536,
-                                            FileOptions.Asynchronous);
+                    stream = OpenDevice();
                     SetActiveStream(stream);
                     Trace.TraceInformation("Connected to " + DevicePath);
                     ReadFrames(stream);
+                }
+                catch (Win32Exception error)
+                {
+                    Trace.TraceError("Cannot open the virtio-serial device (Win32 error "
+                                     + error.NativeErrorCode + "): " + error.Message);
                 }
                 catch (IOException error)
                 {
@@ -116,6 +134,22 @@ namespace Win10Bridge
                     Thread.Sleep(1000);
                 }
             }
+        }
+
+        private static FileStream OpenDevice()
+        {
+            SafeFileHandle handle = CreateFile(
+                DevicePath, GenericRead | GenericWrite,
+                (uint)FileShare.ReadWrite, IntPtr.Zero, OpenExisting,
+                FileFlagOverlapped, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int errorCode = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(errorCode, "CreateFile failed for " + DevicePath);
+            }
+
+            return new FileStream(handle, FileAccess.ReadWrite, 65536, true);
         }
 
         private void ReadFrames(FileStream stream)
@@ -207,6 +241,9 @@ namespace Win10Bridge
                     + ClampUnit(message.DeltaX) * (screen.Width - 1);
                 float anchorY = screen.Y
                     + ClampUnit(message.DeltaY) * (screen.Height - 1);
+                Trace.TraceInformation(
+                    "Beginning touch gesture on screen " + screen.X + ","
+                    + screen.Y + " " + screen.Width + "x" + screen.Height);
                 TouchPair contacts = touchModel_.Begin(anchorX, anchorY, screen);
                 ignoredUpdateLogged_ = false;
                 if (!Inject(contacts, TouchInjector.DownFlags))
@@ -249,18 +286,33 @@ namespace Win10Bridge
         {
             lock (gestureLock_)
             {
-                if (!touchModel_.Active)
+                if (touchModel_.Active)
                 {
-                    return;
-                }
-
-                long elapsedTicks = Stopwatch.GetTimestamp() - lastGestureTicks_;
-                if (elapsedTicks * 1000L / Stopwatch.Frequency >= 250L)
-                {
-                    Trace.TraceWarning("Touch gesture timed out; releasing injected contacts");
-                    CancelActiveGestureLocked();
+                    long elapsedTicks = Stopwatch.GetTimestamp() - lastGestureTicks_;
+                    if (elapsedTicks * 1000L / Stopwatch.Frequency >= 250L)
+                    {
+                        Interlocked.Increment(ref watchdogReleases_);
+                        Trace.TraceWarning(
+                            "Touch gesture timed out; releasing injected contacts");
+                        CancelActiveGestureLocked();
+                    }
                 }
             }
+
+            long now = Stopwatch.GetTimestamp();
+            long last = Interlocked.Read(ref lastDiagnosticsTicks_);
+            if ((now - last) * 1000L / Stopwatch.Frequency < 30000L
+                || Interlocked.CompareExchange(
+                    ref lastDiagnosticsTicks_, now, last) != last)
+            {
+                return;
+            }
+
+            Trace.TraceInformation(
+                "Touch injection totals: successful calls="
+                + Interlocked.Read(ref successfulInjections_)
+                + ", failed calls=" + Interlocked.Read(ref failedInjections_)
+                + ", watchdog releases=" + Interlocked.Read(ref watchdogReleases_));
         }
 
         private void CancelActiveGesture()
@@ -292,12 +344,19 @@ namespace Win10Bridge
 
         private bool Inject(TouchPair contacts, uint flags)
         {
-            if (TouchInjector.Inject(contacts, flags, ++frameId_))
+            if (TouchInjector.Inject(contacts, flags))
             {
+                Interlocked.Increment(ref successfulInjections_);
                 return true;
             }
-            var error = new Win32Exception(Marshal.GetLastWin32Error());
-            Trace.TraceError("InjectTouchInput failed: " + error.Message);
+            int errorCode = Marshal.GetLastWin32Error();
+            Interlocked.Increment(ref failedInjections_);
+            Trace.TraceError("InjectSyntheticPointerInput failed (Win32 error " + errorCode
+                             + ", flags 0x" + flags.ToString("X")
+                             + ", contacts (" + contacts.First.X + ","
+                             + contacts.First.Y + ") and (" + contacts.Second.X
+                             + "," + contacts.Second.Y + "): "
+                             + new Win32Exception(errorCode).Message);
             return false;
         }
 
@@ -417,12 +476,13 @@ namespace Win10Bridge
         private const uint TouchMaskOrientation = 0x00000002;
         private const uint TouchMaskPressure = 0x00000004;
         private const uint TouchFeedbackNone = 0x00000003;
+        private static IntPtr device_;
 
         internal const uint DownFlags =
             PointerFlagDown | PointerFlagInRange | PointerFlagInContact;
         internal const uint UpdateFlags =
             PointerFlagUpdate | PointerFlagInRange | PointerFlagInContact;
-        internal const uint UpFlags = PointerFlagUp | PointerFlagInRange;
+        internal const uint UpFlags = PointerFlagUp;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Point
@@ -473,11 +533,27 @@ namespace Win10Bridge
             public uint Pressure;
         }
 
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool InitializeTouchInjection(uint maxCount, uint feedbackMode);
+        [StructLayout(LayoutKind.Explicit, Size = 152)]
+        private struct PointerTypeInfo
+        {
+            [FieldOffset(0)]
+            public uint Type;
+
+            [FieldOffset(8)]
+            public PointerTouchInfo TouchInfo;
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool InjectTouchInput(uint count, PointerTouchInfo[] contacts);
+        private static extern IntPtr CreateSyntheticPointerDevice(
+            uint pointerType, uint maxCount, uint feedbackMode);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool InjectSyntheticPointerInput(
+            IntPtr device, [In] PointerTypeInfo[] contacts, uint count);
+
+        [DllImport("user32.dll")]
+        private static extern void DestroySyntheticPointerDevice(IntPtr device);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
@@ -496,23 +572,42 @@ namespace Win10Bridge
                                        + new Win32Exception(error).Message);
                 }
             }
-            if (!InitializeTouchInjection(2, TouchFeedbackNone))
+            device_ = CreateSyntheticPointerDevice(
+                PointerTypeTouch, 2, TouchFeedbackNone);
+            if (device_ == IntPtr.Zero)
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(),
-                                         "InitializeTouchInjection failed");
+                                         "CreateSyntheticPointerDevice failed");
             }
+            Trace.TraceInformation(
+                "Synthetic touch device created; structure sizes: POINTER_INFO="
+                + Marshal.SizeOf(typeof(PointerInfo))
+                + ", POINTER_TOUCH_INFO="
+                + Marshal.SizeOf(typeof(PointerTouchInfo))
+                + ", POINTER_TYPE_INFO="
+                + Marshal.SizeOf(typeof(PointerTypeInfo)));
         }
 
-        internal static bool Inject(TouchPair pair, uint flags, uint frameId)
+        internal static bool Inject(TouchPair pair, uint flags)
         {
-            var contacts = new PointerTouchInfo[2];
-            contacts[0] = CreateContact(pair.First, 1, flags, frameId);
-            contacts[1] = CreateContact(pair.Second, 2, flags, frameId);
-            return InjectTouchInput(2, contacts);
+            var contacts = new PointerTypeInfo[2];
+            contacts[0] = CreateContact(pair.First, 0, flags);
+            contacts[1] = CreateContact(pair.Second, 1, flags);
+            return InjectSyntheticPointerInput(device_, contacts, 2);
         }
 
-        private static PointerTouchInfo CreateContact(
-            TouchPoint point, uint pointerId, uint flags, uint frameId)
+        internal static void Dispose()
+        {
+            if (device_ == IntPtr.Zero)
+            {
+                return;
+            }
+            DestroySyntheticPointerDevice(device_);
+            device_ = IntPtr.Zero;
+        }
+
+        private static PointerTypeInfo CreateContact(
+            TouchPoint point, uint pointerId, uint flags)
         {
             const int contactRadius = 4;
             var pixel = new Point { X = point.X, Y = point.Y };
@@ -523,22 +618,26 @@ namespace Win10Bridge
                 Right = point.X + contactRadius,
                 Bottom = point.Y + contactRadius
             };
-            return new PointerTouchInfo
+            return new PointerTypeInfo
             {
-                PointerInfo = new PointerInfo
+                Type = PointerTypeTouch,
+                TouchInfo = new PointerTouchInfo
                 {
-                    PointerType = PointerTypeTouch,
-                    PointerId = pointerId,
-                    FrameId = frameId,
-                    PointerFlags = flags,
-                    PixelLocation = pixel,
-                    PixelLocationRaw = pixel
-                },
-                TouchMask = TouchMaskContactArea | TouchMaskOrientation | TouchMaskPressure,
-                Contact = contact,
-                ContactRaw = contact,
-                Orientation = 90,
-                Pressure = 32000
+                    PointerInfo = new PointerInfo
+                    {
+                        PointerType = PointerTypeTouch,
+                        PointerId = pointerId,
+                        FrameId = 0,
+                        PointerFlags = flags,
+                        PixelLocation = pixel,
+                        PixelLocationRaw = pixel
+                    },
+                    TouchMask = TouchMaskContactArea | TouchMaskOrientation | TouchMaskPressure,
+                    Contact = contact,
+                    ContactRaw = contact,
+                    Orientation = 90,
+                    Pressure = 512
+                }
             };
         }
     }

@@ -13,7 +13,11 @@ namespace Win10Bridge
         {
             try
             {
+                ConfigureTrace();
+                Trace.TraceInformation("Guest agent starting in session "
+                                       + Process.GetCurrentProcess().SessionId);
                 TouchInjector.Initialize();
+                Trace.TraceInformation("Touch injection initialized");
                 using (var agent = new GuestAgent())
                 using (var clipboard = new ClipboardSync(agent.SendClipboard))
                 {
@@ -57,6 +61,28 @@ namespace Win10Bridge
                 Trace.TraceError("Guest touch agent stopped: " + error);
                 Environment.ExitCode = 1;
             }
+            finally
+            {
+                TouchInjector.Dispose();
+                Trace.Flush();
+            }
+        }
+
+        private static void ConfigureTrace()
+        {
+            string localAppData = Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrEmpty(localAppData))
+            {
+                throw new IOException("The local application data path is unavailable");
+            }
+
+            string logDirectory = Path.Combine(localAppData, "VirtViewerQt");
+            Directory.CreateDirectory(logDirectory);
+            string logPath = Path.Combine(logDirectory, "win10-bridge-agent.log");
+            Trace.Listeners.Add(new TextWriterTraceListener(logPath));
+            Trace.AutoFlush = true;
+            Trace.TraceInformation("Writing diagnostics to " + logPath);
         }
     }
 }
