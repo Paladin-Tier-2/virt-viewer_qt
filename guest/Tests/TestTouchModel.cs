@@ -12,8 +12,12 @@ internal static class TestTouchModel
         ScaleIsClampedAtBothLimits();
         ContactsStayInsideSupportedScreenEdges();
         FinishReturnsContactsAndResetsTheModel();
+        EndReturnsContactsAndResetsTheModel();
         InvalidScreenRectanglesAreRejected();
         InvalidWirePacketsAreRejected();
+        WireFramesMatchTheHostContract();
+        PartialWireFramesAreRetained();
+        ClipboardTextRoundTripsAsUtf8();
         Console.WriteLine("Passed " + assertions_ + " assertions.");
         return 0;
     }
@@ -93,6 +97,18 @@ internal static class TestTouchModel
             delegate { model.End(); }, "End rejects an idle gesture");
     }
 
+    private static void EndReturnsContactsAndResetsTheModel()
+    {
+        var model = new TouchModel();
+        TouchPair contacts = model.Begin(500.0f, 400.0f,
+                                         new ScreenRect(0, 0, 1920, 1080));
+        TouchPair finalContacts = model.End();
+
+        AssertEqual(contacts.First.X, finalContacts.First.X, "ended first contact");
+        AssertEqual(contacts.Second.X, finalContacts.Second.X, "ended second contact");
+        AssertTrue(!model.Active, "model is idle after End");
+    }
+
     private static void InvalidWirePacketsAreRejected()
     {
         byte[] frame = Wire.Encode(WireMessage.Touch(GesturePhase.Begin, 0.0f, 0.0f, 1.0f));
@@ -104,6 +120,85 @@ internal static class TestTouchModel
                                              out message, out bytesConsumed);
         AssertTrue(status == DecodeStatus.Invalid, "invalid gesture phase is rejected");
         AssertEqual(0, bytesConsumed, "invalid frame consumes no bytes");
+
+        frame = Wire.Encode(WireMessage.ClipboardText("valid"));
+        frame[12] = 0xff;
+        status = Wire.TryDecode(frame, 0, frame.Length,
+                                out message, out bytesConsumed);
+        AssertTrue(status == DecodeStatus.Invalid, "invalid UTF-8 is rejected");
+        AssertEqual(0, bytesConsumed, "invalid UTF-8 consumes no bytes");
+    }
+
+    private static void WireFramesMatchTheHostContract()
+    {
+        byte[] frame = Wire.Encode(
+            WireMessage.Touch(GesturePhase.Begin, -2.0f, 3.5f, 1.25f));
+
+        AssertEqual(28, frame.Length, "touch frame length");
+        AssertEqual((int)'V', frame[0], "magic byte 0");
+        AssertEqual((int)'Q', frame[1], "magic byte 1");
+        AssertEqual((int)'T', frame[2], "magic byte 2");
+        AssertEqual((int)'1', frame[3], "magic byte 3");
+        AssertEqual(1, frame[4], "wire version");
+        AssertEqual((int)WireMessageType.TouchGesture, frame[5], "message type");
+        AssertEqual(16, frame[8], "touch payload length");
+        AssertEqual(0, frame[9], "payload length byte 1");
+        AssertEqual(0, frame[10], "payload length byte 2");
+        AssertEqual(0, frame[11], "payload length byte 3");
+        AssertEqual(0, frame[16], "little-endian x byte 0");
+        AssertEqual(0, frame[17], "little-endian x byte 1");
+        AssertEqual(0, frame[18], "little-endian x byte 2");
+        AssertEqual(192, frame[19], "little-endian x byte 3");
+        AssertEqual(0, frame[20], "little-endian y byte 0");
+        AssertEqual(0, frame[21], "little-endian y byte 1");
+        AssertEqual(96, frame[22], "little-endian y byte 2");
+        AssertEqual(64, frame[23], "little-endian y byte 3");
+        AssertEqual(0, frame[24], "little-endian scale byte 0");
+        AssertEqual(0, frame[25], "little-endian scale byte 1");
+        AssertEqual(160, frame[26], "little-endian scale byte 2");
+        AssertEqual(63, frame[27], "little-endian scale byte 3");
+
+        WireMessage decoded;
+        int bytesConsumed;
+        DecodeStatus status = Wire.TryDecode(frame, 0, frame.Length,
+                                             out decoded, out bytesConsumed);
+        AssertTrue(status == DecodeStatus.Success, "host-compatible touch frame decodes");
+        AssertEqual(frame.Length, bytesConsumed, "decoded touch frame size");
+        AssertTrue(decoded.DeltaX == -2.0f, "decoded x delta");
+        AssertTrue(decoded.DeltaY == 3.5f, "decoded y delta");
+        AssertTrue(decoded.Scale == 1.25f, "decoded scale");
+    }
+
+    private static void PartialWireFramesAreRetained()
+    {
+        byte[] frame = Wire.Encode(WireMessage.Touch(GesturePhase.Update, 1.0f, 2.0f, 1.1f));
+        WireMessage decoded;
+        int bytesConsumed;
+        DecodeStatus status = Wire.TryDecode(frame, 0, 11,
+                                             out decoded, out bytesConsumed);
+        AssertTrue(status == DecodeStatus.NeedMoreData, "short VQT1 header is retained");
+        AssertEqual(0, bytesConsumed, "short frame consumes no bytes");
+
+        status = Wire.TryDecode(frame, 0, frame.Length - 1,
+                                out decoded, out bytesConsumed);
+        AssertTrue(status == DecodeStatus.NeedMoreData, "short VQT1 payload is retained");
+        AssertEqual(0, bytesConsumed, "incomplete payload consumes no bytes");
+    }
+
+    private static void ClipboardTextRoundTripsAsUtf8()
+    {
+        const string text = "OneNote \u03c0 \U0001f600";
+        byte[] frame = Wire.Encode(WireMessage.ClipboardText(text));
+        WireMessage decoded;
+        int bytesConsumed;
+        DecodeStatus status = Wire.TryDecode(frame, 0, frame.Length,
+                                             out decoded, out bytesConsumed);
+
+        AssertTrue(status == DecodeStatus.Success, "clipboard text frame decodes");
+        AssertTrue(decoded.Type == WireMessageType.ClipboardTextUtf8,
+                   "clipboard text message type");
+        AssertTrue(decoded.Text == text, "clipboard Unicode survives UTF-8 framing");
+        AssertEqual(frame.Length, bytesConsumed, "clipboard frame size");
     }
 
     private static void InvalidScreenRectanglesAreRejected()

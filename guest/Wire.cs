@@ -76,6 +76,7 @@ namespace Win10Bridge
         public const int TouchPayloadSize = 16;
         public const int MaxTextBytes = 4 * 1024 * 1024;
         public const int MaxPngBytes = 16 * 1024 * 1024;
+        public const int MaxImagePixels = 16 * 1024 * 1024;
 
         private static readonly byte[] Magic = new byte[]
         {
