@@ -41,6 +41,7 @@ namespace Win10Bridge
 
         public static WireMessage Touch(GesturePhase phase, float dx, float dy, float scale)
         {
+            // Begin carries normalized anchor coordinates; other phases carry pixel deltas.
             return new WireMessage
             {
                 Type = WireMessageType.TouchGesture,
