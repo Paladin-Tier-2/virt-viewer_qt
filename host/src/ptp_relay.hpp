@@ -31,13 +31,14 @@ private:
     void noteInput();
 
     ptp::PtpContactModel model_;
-    QLocalSocket socket_;
-    QTcpSocket nativeSocket_;
+    // Move the entire transport and its timers with the relay after startup.
+    QLocalSocket socket_{this};
+    QTcpSocket nativeSocket_{this};
     QIODevice *transport_ = nullptr;
     bool tcp_ = false;
-    QTimer keepalive_;
-    QTimer noPhaseEnd_;
-    QTimer inactivity_;
+    QTimer keepalive_{this};
+    QTimer noPhaseEnd_{this};
+    QTimer inactivity_{this};
     bool logGestures_;
 };
 

@@ -15,13 +15,14 @@
 #include <QPromise>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QThread>
 #include <QTimer>
 
 #include <exception>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
-#include <thread>
+#include <stop_token>
 
 int main(int argc, char *argv[]) {
   QElapsedTimer startup;
@@ -81,25 +82,43 @@ int main(int argc, char *argv[]) {
 
   // Overlap libvirt and QEMU negotiation with widget construction. A future
   // also covers the case where the worker finishes before the window exists.
-  using Client = std::unique_ptr<vqt::QemuDbusClient>;
-  QPromise<Client> connection;
+  struct Session {
+    std::unique_ptr<vqt::PtpRelay> ptpRelay;
+    std::unique_ptr<vqt::QemuDbusClient> client;
+  };
+  QPromise<Session> connection;
   connection.start();
-  std::jthread worker([&](std::stop_token stop) {
+  std::stop_source stop;
+  std::unique_ptr<QThread> worker(QThread::create([&] {
     try {
-      auto fd = vqt::openLibvirtGraphicsFd(uri.toStdString(),
-                                           domain.toStdString(), stop);
+      auto fd = vqt::openLibvirtGraphicsFd(
+          uri.toStdString(), domain.toStdString(), stop.get_token());
       std::clog << "Acquired libvirt graphics FD for " << domain.toStdString()
                 << " at " << startup.elapsed() << " ms\n";
+      // RegisterListener can make QEMU wait for our listener to service
+      // proxy requests. Finish the PTP exchange before entering that phase.
+      Session pending;
+      if (options.touchpad == vqt::Touchpad::Relay ||
+          options.touchpad == vqt::Touchpad::Native) {
+        pending.ptpRelay = std::make_unique<vqt::PtpRelay>(
+            options.invertScroll, options.logGestures,
+            options.touchpad == vqt::Touchpad::Native, options.ptpConfig);
+      }
       QMetaObject::invokeMethod(
           &handshakeTimeout, [&] { handshakeTimeout.start(15000); },
           Qt::QueuedConnection);
-      connection.addResult(
-          std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get()));
+      pending.client =
+          std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
+      if (pending.ptpRelay) {
+        pending.ptpRelay->moveToThread(app.thread());
+      }
+      connection.addResult(std::move(pending));
     } catch (...) {
       connection.setException(std::current_exception());
     }
     connection.finish();
-  });
+  }));
+  worker->start();
 
   auto *display = new vqt::DisplayWidget();
   vqt::MainWindow window(display);
@@ -117,32 +136,25 @@ int main(int argc, char *argv[]) {
     }
   });
 
-  std::unique_ptr<vqt::PtpRelay> ptpRelay;
+  Session session;
   std::unique_ptr<vqt::BridgeClient> bridge;
-  Client client;
-  QFutureWatcher<Client> watcher;
+  QFutureWatcher<Session> watcher;
   QTimer slowStart;
   slowStart.setSingleShot(true);
   QObject::connect(&slowStart, &QTimer::timeout, &window, [&] {
     display->setCursor(Qt::BusyCursor);
     window.show();
   });
-  QObject::connect(&watcher, &QFutureWatcher<Client>::finished, &window, [&] {
+  QObject::connect(&watcher, &QFutureWatcher<Session>::finished, &window, [&] {
     handshakeTimeout.stop();
     slowStart.stop();
     display->unsetCursor();
     try {
-      client = watcher.future().takeResult();
-      if (options.touchpad == vqt::Touchpad::Relay ||
-          options.touchpad == vqt::Touchpad::Native) {
-        ptpRelay = std::make_unique<vqt::PtpRelay>(
-            options.invertScroll, options.logGestures,
-            options.touchpad == vqt::Touchpad::Native, options.ptpConfig);
-      }
+      session = watcher.future().takeResult();
       bridge = std::make_unique<vqt::BridgeClient>();
-      client->startListening(display->listenerCallbacks());
-      display->setPtpRelay(ptpRelay.get());
-      display->setQemuClient(client.get());
+      session.client->startListening(display->listenerCallbacks());
+      display->setPtpRelay(session.ptpRelay.get());
+      display->setQemuClient(session.client.get());
       display->setBridgeClient(bridge.get());
       display->setSyntheticTouchEnabled(options.touchpad ==
                                         vqt::Touchpad::Synthetic);
@@ -164,11 +176,12 @@ int main(int argc, char *argv[]) {
   watcher.setFuture(connection.future());
   const int result = app.exec();
   g_cancellable_cancel(cancel.get());
-  worker.request_stop();
+  stop.request_stop();
+  worker->wait();
   display->setQemuClient(nullptr);
   display->setBridgeClient(nullptr);
-  if (ptpRelay) {
-    ptpRelay->cancel();
+  if (session.ptpRelay) {
+    session.ptpRelay->cancel();
     display->setPtpRelay(nullptr);
   }
   return result;
