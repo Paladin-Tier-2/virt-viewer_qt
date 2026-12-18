@@ -9,17 +9,19 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFutureWatcher>
 #include <QLocalSocket>
 #include <QMessageBox>
+#include <QPromise>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
-#include <QThread>
 #include <QTimer>
 
 #include <exception>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 int main(int argc, char *argv[]) {
   QElapsedTimer startup;
@@ -36,9 +38,11 @@ int main(int argc, char *argv[]) {
 
   app.setDesktopFileName(QStringLiteral("virt-viewer-qt"));
   QString title = app.applicationName();
+  const bool interactive =
+      app.platformName() != "offscreen" && app.platformName() != "minimal";
   auto reportError = [&](const std::exception &error) {
     std::cerr << "virt-viewer-qt: " << error.what() << '\n';
-    if (app.platformName() != "offscreen" && app.platformName() != "minimal") {
+    if (interactive) {
       QMessageBox box(QMessageBox::Critical, title,
                       QString::fromUtf8(error.what()));
       box.setTextFormat(Qt::PlainText);
@@ -67,6 +71,36 @@ int main(int argc, char *argv[]) {
     reportError(error);
     return 1;
   }
+
+  std::unique_ptr<GCancellable, decltype(&g_object_unref)> cancel(
+      g_cancellable_new(), &g_object_unref);
+  QTimer handshakeTimeout;
+  handshakeTimeout.setSingleShot(true);
+  QObject::connect(&handshakeTimeout, &QTimer::timeout, &app,
+                   [&] { g_cancellable_cancel(cancel.get()); });
+
+  // Overlap libvirt and QEMU negotiation with widget construction. A future
+  // also covers the case where the worker finishes before the window exists.
+  using Client = std::unique_ptr<vqt::QemuDbusClient>;
+  QPromise<Client> connection;
+  connection.start();
+  std::jthread worker([&](std::stop_token stop) {
+    try {
+      auto fd = vqt::openLibvirtGraphicsFd(uri.toStdString(),
+                                           domain.toStdString(), stop);
+      std::clog << "Acquired libvirt graphics FD for " << domain.toStdString()
+                << " at " << startup.elapsed() << " ms\n";
+      QMetaObject::invokeMethod(
+          &handshakeTimeout, [&] { handshakeTimeout.start(15000); },
+          Qt::QueuedConnection);
+      connection.addResult(
+          std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get()));
+    } catch (...) {
+      connection.setException(std::current_exception());
+    }
+    connection.finish();
+  });
+
   auto *display = new vqt::DisplayWidget();
   vqt::MainWindow window(display);
   window.setWindowTitle(title);
@@ -82,47 +116,23 @@ int main(int argc, char *argv[]) {
       window.activateWindow();
     }
   });
+
   std::unique_ptr<vqt::PtpRelay> ptpRelay;
   std::unique_ptr<vqt::BridgeClient> bridge;
-  std::unique_ptr<vqt::QemuDbusClient> client;
-  std::unique_ptr<GCancellable, decltype(&g_object_unref)> cancel(
-      g_cancellable_new(), &g_object_unref);
-  QTimer handshakeTimeout;
-  handshakeTimeout.setSingleShot(true);
-  QObject::connect(&handshakeTimeout, &QTimer::timeout, &window,
-                   [&] { g_cancellable_cancel(cancel.get()); });
-  std::exception_ptr failure;
-  std::unique_ptr<QThread> worker(QThread::create([&] {
-    try {
-      auto fd =
-          vqt::openLibvirtGraphicsFd(uri.toStdString(), domain.toStdString());
-      std::clog << "Acquired libvirt graphics FD for " << domain.toStdString()
-                << " at " << startup.elapsed() << " ms\n";
-      QMetaObject::invokeMethod(
-          &handshakeTimeout, [&] { handshakeTimeout.start(15000); },
-          Qt::QueuedConnection);
-      client =
-          std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
-    } catch (...) {
-      failure = std::current_exception();
-    }
-  }));
-
+  Client client;
+  QFutureWatcher<Client> watcher;
   QTimer slowStart;
   slowStart.setSingleShot(true);
   QObject::connect(&slowStart, &QTimer::timeout, &window, [&] {
     display->setCursor(Qt::BusyCursor);
     window.show();
   });
-  QObject::connect(worker.get(), &QThread::finished, &window, [&] {
-    worker->wait();
+  QObject::connect(&watcher, &QFutureWatcher<Client>::finished, &window, [&] {
     handshakeTimeout.stop();
     slowStart.stop();
     display->unsetCursor();
     try {
-      if (failure) {
-        std::rethrow_exception(failure);
-      }
+      client = watcher.future().takeResult();
       if (options.touchpad == vqt::Touchpad::Relay ||
           options.touchpad == vqt::Touchpad::Native) {
         ptpRelay = std::make_unique<vqt::PtpRelay>(
@@ -139,15 +149,22 @@ int main(int argc, char *argv[]) {
       window.show();
       std::clog << "Viewer ready at " << startup.elapsed() << " ms\n";
     } catch (const std::exception &error) {
-      reportError(error);
+      if (g_cancellable_is_cancelled(cancel.get())) {
+        reportError(
+            std::runtime_error("Timed out connecting to the QEMU display"));
+      } else {
+        reportError(error);
+      }
       app.exit(1);
     }
   });
-  slowStart.start(350);
-  worker->start();
+  if (interactive) {
+    slowStart.start(350);
+  }
+  watcher.setFuture(connection.future());
   const int result = app.exec();
   g_cancellable_cancel(cancel.get());
-  worker->wait();
+  worker.request_stop();
   display->setQemuClient(nullptr);
   display->setBridgeClient(nullptr);
   if (ptpRelay) {

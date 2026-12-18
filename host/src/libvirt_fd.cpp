@@ -57,7 +57,8 @@ public:
 } // namespace
 
 UniqueFd openLibvirtGraphicsFd(const std::string &uri,
-                               const std::string &domainName) {
+                               const std::string &domainName,
+                               std::stop_token stop) {
   using namespace std::chrono_literals;
   static const Library lib;
   using Handle = std::unique_ptr<void, Library::Release>;
@@ -76,6 +77,9 @@ UniqueFd openLibvirtGraphicsFd(const std::string &uri,
   if (lib.state(domain.get(), &state, nullptr, 0) < 0) {
     throw std::runtime_error("Reading state of " + domainName + ": " +
                              lib.error());
+  }
+  if (stop.stop_requested()) {
+    throw std::runtime_error("Viewer closed during startup");
   }
   switch (state) {
   case Running:
@@ -101,7 +105,7 @@ UniqueFd openLibvirtGraphicsFd(const std::string &uri,
   const bool transitioned = state == ShutOff || state == Paused;
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   auto delay = 50ms;
-  for (;;) {
+  while (!stop.stop_requested()) {
     int sockets[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
       throw std::system_error(errno, std::generic_category(),
@@ -120,6 +124,7 @@ UniqueFd openLibvirtGraphicsFd(const std::string &uri,
     std::this_thread::sleep_for(delay);
     delay = std::min(delay * 2, 500ms);
   }
+  throw std::runtime_error("Viewer closed during startup");
 }
 
 } // namespace vqt

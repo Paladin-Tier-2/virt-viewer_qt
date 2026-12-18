@@ -8,13 +8,13 @@ extern "C" const char *mockCalls();
 
 namespace {
 void check(const char *name, std::string_view expected,
-           std::string_view error = "") {
+           std::string_view error = "", std::stop_token stop = {}) {
   const char *uri =
       std::string_view(name) == "offline" ? "mock:///offline" : "mock:///test";
   std::string message;
   char byte = 0;
   try {
-    auto fd = vqt::openLibvirtGraphicsFd(uri, name);
+    auto fd = vqt::openLibvirtGraphicsFd(uri, name, stop);
     if (read(fd.get(), &byte, 1) != 1 || byte != 'Q') {
       throw std::logic_error("Invalid graphics FD");
     }
@@ -41,6 +41,10 @@ int main() {
   check("3-fail", "connect lookup state resume free close", "Resuming");
   check("5-fail", "connect lookup state start free close", "Starting");
   check("1-fail", "connect lookup state graphics free close", "Opening D-Bus");
+  std::stop_source closed;
+  closed.request_stop();
+  check("5", "connect lookup state free close", "Viewer closed",
+        closed.get_token());
   for (auto unsupported : {"0", "4", "6", "7", "99"}) {
     check(unsupported, "connect lookup state free close", "cannot be opened");
   }

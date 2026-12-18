@@ -72,11 +72,12 @@ constexpr char ListenerXml[] = R"xml(
 
 GVariant *callSync(GDBusConnection *connection, const char *objectPath,
                    const char *interfaceName, const char *methodName,
-                   GVariant *parameters, const GVariantType *replyType) {
+                   GVariant *parameters, const GVariantType *replyType,
+                   GCancellable *cancel = nullptr) {
   GError *error = nullptr;
   GVariant *reply = g_dbus_connection_call_sync(
       connection, nullptr, objectPath, interfaceName, methodName, parameters,
-      replyType, G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &error);
+      replyType, G_DBUS_CALL_FLAGS_NONE, 5000, cancel, &error);
   if (reply == nullptr) {
     throwGError(methodName, error);
   }
@@ -84,11 +85,12 @@ GVariant *callSync(GDBusConnection *connection, const char *objectPath,
 }
 
 GVariant *getProperty(GDBusConnection *connection, const char *objectPath,
-                      const char *interfaceName, const char *propertyName) {
+                      const char *interfaceName, const char *propertyName,
+                      GCancellable *cancel) {
   GVariant *reply =
       callSync(connection, objectPath, "org.freedesktop.DBus.Properties", "Get",
                g_variant_new("(ss)", interfaceName, propertyName),
-               G_VARIANT_TYPE("(v)"));
+               G_VARIANT_TYPE("(v)"), cancel);
   GVariant *boxedValue = nullptr;
   g_variant_get(reply, "(@v)", &boxedValue);
   g_variant_unref(reply);
@@ -163,7 +165,7 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
 
     using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
     VariantPtr ids(getProperty(mainConnection_, "/org/qemu/Display1/VM",
-                               VmInterface, "ConsoleIDs"),
+                               VmInterface, "ConsoleIDs", cancel),
                    &g_variant_unref);
     if (!g_variant_is_of_type(ids.get(), G_VARIANT_TYPE("au"))) {
       throw std::runtime_error(
@@ -182,7 +184,8 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
       const std::string path =
           "/org/qemu/Display1/Console_" + std::to_string(consoleIds[index]);
       VariantPtr type(
-          getProperty(mainConnection_, path.c_str(), ConsoleInterface, "Type"),
+          getProperty(mainConnection_, path.c_str(), ConsoleInterface, "Type",
+                      cancel),
           &g_variant_unref);
       if (!g_variant_is_of_type(type.get(), G_VARIANT_TYPE_STRING)) {
         throw std::runtime_error(
@@ -203,7 +206,7 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
     VariantPtr introspection(callSync(mainConnection_, consolePath_.c_str(),
                                       "org.freedesktop.DBus.Introspectable",
                                       "Introspect", nullptr,
-                                      G_VARIANT_TYPE("(s)")),
+                                      G_VARIANT_TYPE("(s)"), cancel),
                              &g_variant_unref);
     const gchar *introspectionXml = nullptr;
     g_variant_get(introspection.get(), "(&s)", &introspectionXml);
@@ -237,7 +240,7 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
     GVariant *registration = g_dbus_connection_call_with_unix_fd_list_sync(
         mainConnection_, nullptr, consolePath_.c_str(), ConsoleInterface,
         "RegisterListener", g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT,
-        G_DBUS_CALL_FLAGS_NONE, 5000, fdList, &returnedFds, nullptr, &error);
+        G_DBUS_CALL_FLAGS_NONE, 5000, fdList, &returnedFds, cancel, &error);
     g_object_unref(fdList);
     if (returnedFds != nullptr) {
       g_object_unref(returnedFds);
