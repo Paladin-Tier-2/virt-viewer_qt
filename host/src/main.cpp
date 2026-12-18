@@ -4,11 +4,13 @@
 #include "main_window.hpp"
 #include "ptp_relay.hpp"
 #include "qemu_dbus.hpp"
+#include "viewer_instance.hpp"
 
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
+#include <QLocalSocket>
 #include <QMessageBox>
 #include <QSurfaceFormat>
 #include <QThread>
@@ -84,9 +86,40 @@ int main(int argc, char *argv[]) {
 
   const QString domain = parser.value(domainOption);
   const QString uri = parser.value(uriOption);
+  const auto title = domain + QStringLiteral(" — virt-viewer-qt");
+  auto reportError = [&](const std::exception &error) {
+    std::cerr << "virt-viewer-qt: " << error.what() << '\n';
+    if (app.platformName() != "offscreen" && app.platformName() != "minimal") {
+      QMessageBox box(QMessageBox::Critical, title,
+                      QString::fromUtf8(error.what()));
+      box.setTextFormat(Qt::PlainText);
+      box.exec();
+    }
+  };
+  QLocalServer instance;
+  try {
+    if (!vqt::claimViewer(instance, uri, domain)) {
+      return 0;
+    }
+  } catch (const std::exception &error) {
+    reportError(error);
+    return 1;
+  }
   auto *display = new vqt::DisplayWidget();
   vqt::MainWindow window(display);
-  window.setWindowTitle(domain + QStringLiteral(" — virt-viewer-qt"));
+  window.setWindowTitle(title);
+  QObject::connect(&instance, &QLocalServer::newConnection, &window, [&] {
+    while (auto *peer = instance.nextPendingConnection()) {
+      peer->deleteLater();
+    }
+    if (auto *dialog = QApplication::activeModalWidget()) {
+      dialog->activateWindow();
+    } else if (window.isVisible()) {
+      window.setWindowState(window.windowState() & ~Qt::WindowMinimized);
+      window.show();
+      window.activateWindow();
+    }
+  });
   std::unique_ptr<vqt::PtpRelay> ptpRelay;
   std::unique_ptr<vqt::BridgeClient> bridge;
   std::unique_ptr<vqt::QemuDbusClient> client;
@@ -142,12 +175,7 @@ int main(int argc, char *argv[]) {
       window.show();
       std::clog << "Viewer ready at " << startup.elapsed() << " ms\n";
     } catch (const std::exception &error) {
-      std::cerr << "virt-viewer-qt: " << error.what() << '\n';
-      if (app.platformName() != "offscreen" &&
-          app.platformName() != "minimal") {
-        QMessageBox::critical(&window, window.windowTitle(),
-                              QString::fromUtf8(error.what()));
-      }
+      reportError(error);
       app.exit(1);
     }
   });

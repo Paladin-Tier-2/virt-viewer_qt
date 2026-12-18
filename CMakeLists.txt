@@ -27,6 +27,7 @@ target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
 add_executable(virt-viewer-qt
     host/src/main.cpp
+    host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
     host/src/bridge_client.cpp
@@ -63,6 +64,11 @@ endforeach()
 include(CTest)
 
 if(BUILD_TESTING)
+    add_executable(test_viewer_instance host/tests/test_viewer_instance.cpp host/src/viewer_instance.cpp)
+    target_include_directories(test_viewer_instance PRIVATE host/src)
+    target_link_libraries(test_viewer_instance PRIVATE Qt6::Network)
+    add_test(NAME viewer_instance COMMAND test_viewer_instance)
+
     add_library(mock_libvirt SHARED host/tests/mock_libvirt.cpp)
     set_target_properties(mock_libvirt PROPERTIES OUTPUT_NAME virt SOVERSION 0
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
