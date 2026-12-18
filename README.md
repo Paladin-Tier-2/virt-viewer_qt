@@ -1,9 +1,6 @@
 # virt-viewer-qt
 
-A Qt 6 viewer for a local libvirt domain with a QEMU peer-to-peer D-Bus display.
-Opening the viewer starts a shut-off domain or resumes a paused one. Closing
-the window leaves the VM running. Another launch for the same URI and domain
-requests focus for the existing viewer.
+A native Qt 6 viewer for QEMU/KVM virtual machines using the D-Bus display interface, with DMA-BUF rendering, native Precision Touchpad support, and bidirectional clipboard synchronization.
 
 ## Build and install
 
@@ -37,13 +34,14 @@ uri=qemu:///system
 touchpad=native
 ```
 
-The other input modes are `mouse` and the experimental `relay`. Device settings stay in `touchpad.ini` alongside
+The supported input modes are `mouse` and `native`. Device settings stay in
+`touchpad.ini` alongside
 `viewer.ini`. Examples are installed in
 `~/.local/share/virt-viewer-qt/examples/`.
 
-For a single launch, `--domain`, `--uri`, and one of `--mouse`, `--ptp-native`,
-`--ptp-relay` override the saved values. Close
-the current viewer before switching input modes. See `--help` for PTP options.
+For a single launch, `--domain`, `--uri`, and either `--mouse` or `--ptp-native`
+override the saved values. Close the current viewer before switching input modes.
+See `--help` for PTP options.
 
 
 The optional Windows agent in `guest/` provides clipboard synchronization

@@ -1,5 +1,5 @@
 #include "display_widget.hpp"
-#include "ptp_relay.hpp"
+#include "ptp_input.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
 
@@ -352,7 +352,7 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
-  if (ptpRelay_ && ptpRelay_->wheel(event)) {
+  if (ptpInput_ && ptpInput_->wheel(event)) {
     event->accept();
     return;
   }
@@ -389,8 +389,8 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
 }
 
 void DisplayWidget::focusOutEvent(QFocusEvent *event) {
-  if (ptpRelay_) {
-    ptpRelay_->cancel();
+  if (ptpInput_) {
+    ptpInput_->cancel();
   }
   if (qemuClient_ != nullptr) {
     for (const QNumber qnumber : pressedKeys_.releaseAll()) {
@@ -403,15 +403,15 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
 }
 
 void DisplayWidget::leaveEvent(QEvent *event) {
-  if (ptpRelay_) {
-    ptpRelay_->cancel();
+  if (ptpInput_) {
+    ptpInput_->cancel();
   }
   QOpenGLWidget::leaveEvent(event);
 }
 
 bool DisplayWidget::event(QEvent *event) {
-  if (event->type() == QEvent::NativeGesture && ptpRelay_ &&
-      ptpRelay_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
+  if (event->type() == QEvent::NativeGesture && ptpInput_ &&
+      ptpInput_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
     event->accept();
     return true;
   }
