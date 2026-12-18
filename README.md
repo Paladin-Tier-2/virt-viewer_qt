@@ -1,9 +1,6 @@
 # virt-viewer-qt
 
-A Qt 6 viewer for a local libvirt domain with a QEMU peer-to-peer D-Bus display.
-Opening the viewer starts a shut-off domain or resumes a paused one. Closing
-the window leaves the VM running. Another launch for the same URI and domain
-requests focus for the existing viewer.
+A native Qt 6 viewer for QEMU/KVM virtual machines using the D-Bus display interface, with DMA-BUF rendering, native Precision Touchpad support, and bidirectional clipboard synchronization.
 
 ## Build and install
 
