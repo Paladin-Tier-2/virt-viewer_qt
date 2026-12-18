@@ -104,7 +104,7 @@ if(BUILD_TESTING)
         $<TARGET_FILE:virt-viewer-qt> $<TARGET_FILE_DIR:mock_libvirt>)
     set_tests_properties(viewer_instance PROPERTIES TIMEOUT 30)
 
-    foreach(test_name IN ITEMS wire keymap scanout dbus_peer qemu_protocol ptp_wire ptp_model)
+    foreach(test_name IN ITEMS wire keymap scanout dbus_peer qemu_protocol ptp_wire ptp_model mouse_wheel)
         add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
         target_link_libraries(test_${test_name} PRIVATE vqt_core)
         if(test_name STREQUAL "scanout")

@@ -80,6 +80,19 @@ For a single launch, `--domain`, `--uri`, and either `--mouse` or `--ptp-native`
 override the saved values. Close the current viewer before switching input modes.
 See `--help` for PTP options.
 
+Mouse wheel sensitivity can be set independently in `viewer.ini`:
+
+```ini
+[mouse]
+scroll_gain=1.0
+```
+
+Values between 0.1 and 10 are supported. A gain of 0.5 forwards one wheel
+step for every two detents; 2.0 forwards two steps per detent. This applies
+to physical mouse wheel events, including horizontal and Ctrl+wheel events,
+without changing the touchpad settings. Use `--mouse-scroll-gain` to override
+it for a single launch. Close the viewer before changing the setting.
+
 
 ## Clipboard synchronization
 

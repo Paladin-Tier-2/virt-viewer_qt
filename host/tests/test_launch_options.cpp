@@ -34,12 +34,26 @@ int main(int argc, char **argv) {
   CHECK(defaults.domain == "win10");
   CHECK(defaults.uri == "qemu:///system");
   CHECK(defaults.touchpad == Touchpad::Mouse);
+  CHECK(defaults.mouseScrollGain == 1.0);
 
-  save("[viewer]\nuri=test:///default\ndomain=demo\ntouchpad=native\n");
+  save("[viewer]\nuri=test:///default\ndomain=demo\ntouchpad=native\n"
+       "[mouse]\nscroll_gain=0.5\n");
   const auto saved = parse();
   CHECK(saved.domain == "demo");
   CHECK(saved.uri == "test:///default");
   CHECK(saved.touchpad == Touchpad::Native);
+  CHECK(saved.mouseScrollGain == 0.5);
+  CHECK(parse({"--mouse-scroll-gain", "2.5"}).mouseScrollGain == 2.5);
+  CHECK(parse({"--mouse-scroll-gain", "0.1"}).mouseScrollGain == 0.1);
+  CHECK(parse({"--mouse-scroll-gain", "10"}).mouseScrollGain == 10.0);
+  for (const auto *gain : {"0", "-1", "11", "nan", "inf", "invalid"}) {
+    CHECK(invalid({"--mouse-scroll-gain", QString::fromLatin1(gain)}));
+  }
+  save("[mouse]\nscroll_gain=invalid\n");
+  CHECK(invalid({}));
+  CHECK(parse({"--mouse-scroll-gain", "1"}).mouseScrollGain == 1.0);
+  save("[viewer]\nuri=test:///default\ndomain=demo\ntouchpad=native\n"
+       "[mouse]\nscroll_gain=0.5\n");
 
   const auto cli = parse({"-d", "other", "-u", "mock:///test", "--ptp-native",
                           "--invert-ptp-scroll", "--log-ptp-gestures",
