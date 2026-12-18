@@ -1,3 +1,3 @@
 [submodule "third_party/qemu-usb-ptp"]
-	path = third_party/qemu-usb-ptp
+	path = qemu-usb-ptp
 	url = https://github.com/Paladin-Tier-2/qemu-usb-ptp.git
