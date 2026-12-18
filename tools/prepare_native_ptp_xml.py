@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a candidate libvirt XML; never modify a domain or start a VM."""
 import argparse
+import json
 import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -18,6 +19,17 @@ def prepare(source: Path, emulator: Path, port: int) -> str:
     devices = domain.find("devices")
     if devices is None or devices.find("emulator") is None:
         raise ValueError("Expected libvirt domain XML with an emulator")
+    controllers = [c for c in devices.findall("controller")
+                   if c.get("type") == "usb" and c.get("model") in
+                   ("qemu-xhci", "nec-xhci")]
+    if not controllers:
+        raise ValueError("An xHCI USB controller is required for native PTP")
+    controller = min(controllers, key=lambda c: int(c.get("index", "0")))
+    index = int(controller.get("index", "0"))
+    alias = controller.find("alias")
+    name = alias.get("name") if alias is not None else ("usb" if index == 0 else f"usb{index}")
+    if not name:
+        raise ValueError("USB controller alias is empty")
     devices.find("emulator").text = str(emulator)
     # Only remove the experimental usbredir device; preserve other USB devices.
     for device in list(devices.findall("redirdev")):
@@ -32,8 +44,15 @@ def prepare(source: Path, emulator: Path, port: int) -> str:
     existing = [node.get("value", "") for node in commandline]
     if any("vqt-ptp-transport" in arg or "usb-ptp" in arg for arg in existing):
         raise ValueError("Native PTP arguments already present")
+    # QEMU 11.1 creates legacy -device arguments before JSON -device
+    # arguments. Use JSON so libvirt's xHCI controller is realized first.
+    ptp = json.dumps({
+        "driver": "usb-ptp", "id": "vqt-ptp0", "bus": f"{name}.0",
+        "chardev": "vqt-ptp-transport", "width-mm": 400, "height-mm": 300,
+        "units-per-mm": 20, "poll-interval-ms": 4, "watchdog-ms": 400,
+    }, separators=(",", ":"))
     for value in ("-chardev", f"socket,id=vqt-ptp-transport,host=127.0.0.1,port={port},server=on,wait=off,nodelay=on",
-                  "-device", "usb-ptp,id=vqt-ptp0,chardev=vqt-ptp-transport,width-mm=400,height-mm=300,units-per-mm=20,poll-interval-ms=4,watchdog-ms=400"):
+                  "-device", ptp):
         ET.SubElement(commandline, f"{{{QEMU}}}arg", {"value": value})
     ET.indent(domain, space="  ")
     return ET.tostring(domain, encoding="unicode") + "\n"
