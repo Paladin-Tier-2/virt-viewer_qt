@@ -140,6 +140,11 @@ int main(int argc, char *argv[]) {
   });
 
   Session session;
+  window.setCloseHandler([&] {
+    return !session.client || session.client->prepareClose([&window] {
+      QTimer::singleShot(0, &window, [&window] { window.close(); });
+    });
+  });
   std::unique_ptr<vqt::BridgeClient> bridge;
   QFutureWatcher<Session> watcher;
   QTimer slowStart;

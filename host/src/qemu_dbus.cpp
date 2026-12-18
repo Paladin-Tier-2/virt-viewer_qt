@@ -268,6 +268,9 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
   }
 }
 
+QemuDbusClient::QemuDbusClient(GDBusConnection *listenerConnection)
+    : listenerConnection_(G_DBUS_CONNECTION(g_object_ref(listenerConnection))) {}
+
 // GIO dispatches registered object callbacks on the registering thread's
 // main context. Keep processing delayed until the GUI owns the listener.
 void QemuDbusClient::startListening(QemuDisplayCallbacks callbacks) {
@@ -317,6 +320,55 @@ void QemuDbusClient::replyAll(const Replies &replies, const char *error) {
   }
 }
 
+void QemuDbusClient::discardQueuedUpdates(const char *error) {
+  if (captureSource_) {
+    g_source_remove(captureSource_);
+    captureSource_ = 0;
+  }
+  replyAll(queuedUpdates_, error);
+  queuedUpdates_.clear();
+}
+
+bool QemuDbusClient::prepareClose(std::function<void()> ready) {
+  closing_ = true;
+  if (captureSource_) {
+    g_source_remove(captureSource_);
+    captureSource_ = 0;
+  }
+  if (pendingFence_) {
+    closeReady_ = std::move(ready);
+    return false;
+  }
+  discardQueuedUpdates();
+  replyAll(deferredMethods_, nullptr);
+  deferredMethods_.clear();
+  return true;
+}
+
+void QemuDbusClient::finishFence(bool success) {
+  completeRead(success);
+  if (closing_) {
+    discardQueuedUpdates();
+    replyAll(deferredMethods_, nullptr);
+    deferredMethods_.clear();
+    auto ready = std::exchange(closeReady_, std::function<void()>{});
+    if (ready) {
+      ready();
+    }
+    return;
+  }
+
+  // Replay transitions and later methods in wire order, after the old
+  // framebuffer is no longer being sampled.
+  auto deferred = std::exchange(deferredMethods_, Replies{});
+  for (auto *invocation : deferred) {
+    dispatchInvocation(invocation);
+  }
+  if (!queuedUpdates_.empty() && !captureSource_ && !pendingFence_) {
+    captureUpdates();
+  }
+}
+
 void QemuDbusClient::captureUpdates() {
   if (captureSource_) {
     g_source_remove(captureSource_);
@@ -333,10 +385,7 @@ void QemuDbusClient::captureUpdates() {
         pendingFence_.get(), G_IO_IN,
         [](int, GIOCondition events, gpointer data) -> gboolean {
           auto *self = static_cast<QemuDbusClient *>(data);
-          self->completeRead(events == G_IO_IN);
-          if (!self->queuedUpdates_.empty()) {
-            self->captureUpdates();
-          }
+          self->finishFence(events == G_IO_IN);
           return G_SOURCE_REMOVE;
         },
         this);
@@ -359,7 +408,16 @@ void QemuDbusClient::drainRead() noexcept {
   }
   g_source_remove(fenceSource_);
   pollfd pfd{pendingFence_.get(), POLLIN, 0};
-  while (poll(&pfd, 1, -1) < 0 && errno == EINTR) {
+  // Normal window close drains asynchronously. If the event loop exits
+  // unexpectedly, retain ownership until the submitted GPU read finishes.
+  for (;;) {
+    const int result = poll(&pfd, 1, 1000);
+    if (result > 0 || (result < 0 && errno != EINTR)) {
+      break;
+    }
+    if (result == 0) {
+      g_warning("Still waiting for the DMA-BUF GPU fence during teardown");
+    }
   }
   completeRead(pfd.revents == POLLIN);
 }
@@ -370,8 +428,9 @@ void QemuDbusClient::release() noexcept {
     captureSource_ = 0;
   }
   drainRead();
-  replyAll(queuedUpdates_, "Viewer closing");
-  queuedUpdates_.clear();
+  discardQueuedUpdates("Viewer closing");
+  replyAll(deferredMethods_, "Viewer closing");
+  deferredMethods_.clear();
   if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
     g_dbus_connection_unregister_object(listenerConnection_,
                                         listenerRegistration_);
@@ -428,14 +487,18 @@ void QemuDbusClient::callAsync(const char *interfaceName,
 }
 
 void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,
-                                      const gchar *, const gchar *,
-                                      const gchar *methodName,
-                                      GVariant *parameters,
-                                      GDBusMethodInvocation *invocation,
-                                      gpointer userData) {
-  auto *self = static_cast<QemuDbusClient *>(userData);
+                                       const gchar *, const gchar *,
+                                       const gchar *, GVariant *,
+                                       GDBusMethodInvocation *invocation,
+                                       gpointer userData) {
+  static_cast<QemuDbusClient *>(userData)->dispatchInvocation(invocation);
+}
+
+void QemuDbusClient::dispatchInvocation(GDBusMethodInvocation *invocation) {
+  const char *methodName = g_dbus_method_invocation_get_method_name(invocation);
+  GVariant *parameters = g_dbus_method_invocation_get_parameters(invocation);
   try {
-    self->dispatchMethod(methodName, parameters, invocation);
+    dispatchMethod(methodName, parameters, invocation);
   } catch (const std::exception &error) {
     g_warning("QEMU listener method %s failed: %s", methodName, error.what());
     g_dbus_method_invocation_return_error_literal(
@@ -446,11 +509,27 @@ void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,
 void QemuDbusClient::dispatchMethod(const char *methodName,
                                     GVariant *parameters,
                                     GDBusMethodInvocation *invocation) {
-  // Never carry damage across a scanout replacement or a disable.
-  if (!queuedUpdates_.empty() && (g_str_has_prefix(methodName, "Scanout") ||
-                                  g_str_equal(methodName, "Disable"))) {
-    drainRead();
-    captureUpdates();
+  const bool transition = g_str_has_prefix(methodName, "Scanout") ||
+                          g_str_equal(methodName, "Disable");
+  if (closing_) {
+    // No new GPU work during close. Keep replies behind the last read.
+    if (pendingFence_) {
+      deferredMethods_.push_back(invocation);
+    } else {
+      g_dbus_method_invocation_return_value(invocation, nullptr);
+    }
+    return;
+  }
+  if (!deferredMethods_.empty() || (transition && pendingFence_)) {
+    deferredMethods_.push_back(invocation);
+    return;
+  }
+  if (transition) {
+    // The queued damage refers to an obsolete scanout. No GPU read was
+    // submitted for it, so it can be acknowledged without a capture.
+    discardQueuedUpdates();
+    scanoutWidth_ = 0;
+    scanoutHeight_ = 0;
   }
   if (g_str_equal(methodName, "Disable")) {
     if (++disableCalls_ == 1) {

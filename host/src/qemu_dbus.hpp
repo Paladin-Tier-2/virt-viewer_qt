@@ -35,6 +35,8 @@ public:
   QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel);
   void startListening(QemuDisplayCallbacks callbacks);
   ~QemuDbusClient();
+  // Stop accepting captures; return false while a GPU read is in flight.
+  bool prepareClose(std::function<void()> ready);
 
   QemuDbusClient(const QemuDbusClient &) = delete;
   QemuDbusClient &operator=(const QemuDbusClient &) = delete;
@@ -46,6 +48,9 @@ public:
   void sendMouseButton(std::uint32_t button, bool pressed);
 
 private:
+  friend struct QemuDbusClientTestAccess;
+  explicit QemuDbusClient(GDBusConnection *listenerConnection);
+  void dispatchInvocation(GDBusMethodInvocation *invocation);
   static void handleMethodCall(GDBusConnection *connection, const gchar *sender,
                                const gchar *objectPath,
                                const gchar *interfaceName,
@@ -64,6 +69,11 @@ private:
   Replies queuedUpdates_;
   guint captureSource_ = 0;
   void captureUpdates();
+  void discardQueuedUpdates(const char *error = nullptr);
+  void finishFence(bool success);
+  Replies deferredMethods_;
+  bool closing_ = false;
+  std::function<void()> closeReady_;
   static void replyAll(const Replies &replies, const char *error);
   Replies pendingReplies_;
   UniqueFd pendingFence_;
