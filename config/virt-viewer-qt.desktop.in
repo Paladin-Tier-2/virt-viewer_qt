@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Virtual Machine Viewer (Qt)
+Comment=Open a libvirt domain with a QEMU D-Bus display
+Exec="@viewer_bindir@/virt-viewer-qt"
+Icon=computer
+Terminal=false
+StartupNotify=true
+Categories=System;Emulator;
+Keywords=QEMU;KVM;libvirt;Windows;
