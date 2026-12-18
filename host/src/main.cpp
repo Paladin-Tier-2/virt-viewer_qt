@@ -30,6 +30,9 @@ int main(int argc, char *argv[]) {
   QSurfaceFormat format;
   format.setRenderableType(QSurfaceFormat::OpenGL);
   format.setVersion(3, 3);
+  // QEMU paces updates. Waiting for a swap here also stalls input and
+  // fence dispatch on the GUI thread while KWin schedules presentation.
+  format.setSwapInterval(0);
   format.setProfile(QSurfaceFormat::CoreProfile);
   QSurfaceFormat::setDefaultFormat(format);
 
