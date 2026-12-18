@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frame_damage.hpp"
 #include "keymap.hpp"
 #include "unique_fd.hpp"
 #include "wire.hpp"
@@ -18,7 +19,7 @@ struct QemuDisplayCallbacks {
                      std::uint32_t, std::uint64_t, bool)>
       scanoutDmaBuf;
   // An empty fence means the GPU has already finished sampling.
-  std::function<UniqueFd()> updateDmaBuf;
+  std::function<UniqueFd(const FrameDamage &)> updateDmaBuf;
   std::function<void(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
                      wire::Bytes)>
       scanoutSoftware;
@@ -66,6 +67,7 @@ private:
   using Replies = std::vector<GDBusMethodInvocation *>;
   guint32 scanoutWidth_ = 0;
   guint32 scanoutHeight_ = 0;
+  FrameDamage damage_;
   Replies queuedUpdates_;
   guint captureSource_ = 0;
   void captureUpdates();

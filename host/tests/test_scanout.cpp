@@ -1,3 +1,4 @@
+#include "frame_damage.hpp"
 #include "scanout.hpp"
 
 #include "test_support.hpp"
@@ -62,6 +63,19 @@ void run()
     testDrmFormatsDetermineRowBytes();
     testSoftwareBuffersValidateFormatStrideAndLength();
     testUpdateRegionsAreBoundedWithoutSignedOverflow();
+    vqt::FrameDamage damage;
+    damage.add(3, 5, 2, 1, 10, 8);
+    damage.add(1, 7, 1, 1, 10, 8);
+    CHECK(!damage.full && damage.count == 2);
+    CHECK(damage.x == 1 && damage.y == 5 && damage.width == 4 && damage.height == 3);
+    damage.add(-1, 0, 1, 1, 10, 8);
+    damage.add(2, 2, 1, 1, 10, 8);
+    CHECK(damage.full);
+    damage = {};
+    for (int i = 0; i < 32; ++i) {
+        damage.add(0, i, 100, 1, 100, 32);
+    }
+    CHECK(damage.full && damage.count == 32);
 }
 
 }

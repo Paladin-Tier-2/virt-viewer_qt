@@ -114,7 +114,7 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
         setDmaBuf(std::move(fd), width, height, stride, fourcc, modifier,
                   y0Top);
       },
-      [this] { return consumeDmaBufUpdate(); },
+      [this](const FrameDamage &damage) { return consumeDmaBufUpdate(damage); },
       [this](std::uint32_t width, std::uint32_t height, std::uint32_t stride,
              std::uint32_t format, wire::Bytes data) {
         setSoftwareScanout(width, height, stride, format, std::move(data));
@@ -511,9 +511,9 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
   update();
 }
 
-UniqueFd DisplayWidget::consumeDmaBufUpdate() {
+UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
   UniqueFd fence;
-  const auto consume = [this, &fence] {
+  const auto consume = [this, &fence, &damage] {
     const auto now = std::chrono::steady_clock::now();
     ++dmaBufUpdateCalls_;
     if (dmaBufUpdateCalls_ == 1) {
@@ -567,7 +567,8 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate() {
     const std::clock_t cpuStart = std::clock();
     const bool rendered = dmaBufSnapshot_.capture(
         *gl_, QSize(static_cast<int>(dma->width), static_cast<int>(dma->height)),
-        [this, dma] { return drawTexture(texture_, dma->y0Top); });
+        [this, dma] { return drawTexture(texture_, dma->y0Top); },
+        damage.full ? QRect() : QRect(damage.x, damage.y, damage.width, damage.height));
     const std::clock_t cpuEnd = std::clock();
     if (cpuStart != static_cast<std::clock_t>(-1) &&
         cpuEnd != static_cast<std::clock_t>(-1) && cpuEnd >= cpuStart) {

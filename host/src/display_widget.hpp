@@ -90,7 +90,7 @@ private:
                       std::uint32_t format, wire::Bytes data);
   void defineCursor(int width, int height, int hotX, int hotY,
                     wire::Bytes data);
-  UniqueFd consumeDmaBufUpdate();
+  UniqueFd consumeDmaBufUpdate(const FrameDamage &damage);
   bool drawTexture(GLuint texture, bool y0Top);
   void reportDmaBufPerformance();
   void showScanoutError(const QString &message);

@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
         gl->glBlitFramebuffer(0, 0, 8, 8, 0, 0, 8, 8,
                               GL_COLOR_BUFFER_BIT, GL_NEAREST);
         return true;
-      })) {
+      }, QRect(0, 0, 1, 1))) {
     return fail("Snapshot capture failed");
   }
   vqt::FrameFence fence;
@@ -112,6 +112,32 @@ int main(int argc, char **argv) {
   std::array<GLubyte, 4> pixel{};
   gl->glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
   gl->glBindFramebuffer(GL_FRAMEBUFFER, source.handle());
+  gl->glEnable(GL_SCISSOR_TEST);
+  gl->glScissor(0, 0, 1, 1);
+  if (!snapshot.capture(*gl, QSize(8, 8), [&] {
+        gl->glClearColor(0, 1, 0, 1);
+        gl->glClear(GL_COLOR_BUFFER_BIT);
+        return true;
+      }, QRect(2, 0, 3, 2))) {
+    return fail("Partial capture failed");
+  }
+  std::array<GLint, 4> box{};
+  gl->glGetIntegerv(GL_SCISSOR_BOX, box.data());
+  if (!gl->glIsEnabled(GL_SCISSOR_TEST) || box != std::array<GLint, 4>{0,0,1,1}) {
+    return fail("Scissor state leaked");
+  }
+  gl->glDisable(GL_SCISSOR_TEST);
+  gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, inspection);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      std::array<GLubyte, 4> actual{};
+      gl->glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+      const bool changed = x >= 2 && x < 5 && y >= 6;
+      if (actual != (changed ? std::array<GLubyte,4>{0,255,0,255} : pixel)) {
+        return fail("Damage corrupted an unchanged pixel or missed a changed one");
+      }
+    }
+  }
   gl->glDeleteFramebuffers(1, &inspection);
   if (pixel != std::array<GLubyte, 4>{255, 0, 0, 255}) {
     return fail("Producer mutation changed the retained snapshot");

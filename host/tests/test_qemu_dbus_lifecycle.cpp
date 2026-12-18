@@ -106,7 +106,8 @@ void testLifecycle() {
   Reply first, obsolete, disable, last, duringClose;
   auto client = vqt::QemuDbusClientTestAccess::create(peer);
   vqt::QemuDisplayCallbacks callbacks;
-  callbacks.updateDmaBuf = [&] {
+  callbacks.updateDmaBuf = [&](const vqt::FrameDamage &damage) {
+    CHECK(damage.count == 1);
     ++captures;
     vqt::UniqueFd fence(fcntl(signal.get(), F_DUPFD_CLOEXEC, 0));
     CHECK(fence);

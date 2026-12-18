@@ -327,6 +327,7 @@ void QemuDbusClient::discardQueuedUpdates(const char *error) {
   }
   replyAll(queuedUpdates_, error);
   queuedUpdates_.clear();
+  damage_ = {};
 }
 
 bool QemuDbusClient::prepareClose(std::function<void()> ready) {
@@ -376,7 +377,7 @@ void QemuDbusClient::captureUpdates() {
   }
   pendingReplies_.swap(queuedUpdates_);
   try {
-    pendingFence_ = callbacks_.updateDmaBuf();
+    pendingFence_ = callbacks_.updateDmaBuf(std::exchange(damage_, {}));
     if (!pendingFence_) {
       completeRead(true);
       return;
@@ -662,16 +663,19 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                 height);
     }
     // QEMU may issue one call per damage rectangle in one refresh. Keep
-    // every invocation until a single full snapshot covers the queued calls.
+    // every invocation until one snapshot covers the accumulated damage.
+    const bool wasFull = damage_.full;
+    damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
     queuedUpdates_.push_back(invocation);
+    if (!wasFull && damage_.full && captureSource_) {
+      g_source_remove(captureSource_);
+      captureSource_ = 0;
+    }
     if (!captureSource_ && !fenceSource_) {
       // Partial rectangles can arrive in separate socket reads. Give them
       // one millisecond to gather, without delaying a full-screen update.
-      const bool full = x == 0 && y == 0 && width > 0 && height > 0 &&
-                        guint32(width) == scanoutWidth_ &&
-                        guint32(height) == scanoutHeight_;
       captureSource_ = g_timeout_add_full(
-          G_PRIORITY_DEFAULT, full ? 0 : 1,
+          G_PRIORITY_DEFAULT, damage_.full ? 0 : 1,
           [](gpointer data) -> gboolean {
             auto *self = static_cast<QemuDbusClient *>(data);
             self->captureSource_ = 0;
