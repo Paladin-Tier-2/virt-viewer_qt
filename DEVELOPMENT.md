@@ -1,4 +1,4 @@
-# Zed C++ setup
+# C++ setup
 
 The project uses clangd for C++ diagnostics. Generate the compilation database
 from the repository root with the existing Ninja build directory:
@@ -19,10 +19,5 @@ clangd --check=host/src/display_widget.cpp
 ```
 
 With clangd 23.1.5, the display-widget check can exit nonzero after reporting
-`tweak: ExtractFunction` failures while probing refactoring actions. These are
-check-mode code-action failures; the check reported no C++ diagnostics, and the
-normal CMake build remains the compilation check.
+`tweak: ExtractFunction` failures while probing refactoring actions.
 
-In Zed, open the Command Palette with `Ctrl+Shift+P`, run **Restart Language
-Server**, and select the C++ language server if prompted. This reloads the
-compilation database without suppressing diagnostics.
