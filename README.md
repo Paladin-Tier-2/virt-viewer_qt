@@ -4,6 +4,11 @@ A native Qt 6 viewer for QEMU/KVM virtual machines using the D-Bus display inter
 
 ## Build and install
 
+```sh
+git clone --recurse-submodules https://github.com/Paladin-Tier-2/virt-viewer_qt.git
+cd virt-viewer_qt
+```
+
 Use a C++20 compiler, CMake 3.20+, Ninja, Qt 6, OpenGL/EGL, GIO (including
 gio-unix), Pixman, libdrm headers and pkg-config. The viewer loads
 `libvirt.so.0` at runtime. Your user needs permission to open the domain's
@@ -16,10 +21,34 @@ ctest --test-dir build --output-on-failure
 cmake --install build --prefix "$HOME/.local"
 ```
 
+## VM configuration
+
+The viewer connects to an existing libvirt domain. Shut down the VM before
+changing its configuration, and back up the original XML.
+
+```sh
+virsh -c qemu:///system dumpxml win10 > win10-backup.xml
+virsh -c qemu:///system edit win10
+```
+
+Replace `win10` with your domain name. Under `<devices>`, replace the existing
+SPICE or VNC graphics element with:
+
+```xml
+<graphics type='dbus' p2p='yes'/>
+```
+
+For DMA-BUF rendering, use a video device and QEMU backend that support
+DMA-BUF scanout. Enable OpenGL on the D-Bus display if your configuration supports it:
+
+```xml
+<graphics type='dbus' p2p='yes'>
+  <gl enable='yes'/>
+</graphics>
+```
+
 Open **Virtual Machine Viewer (Qt)** in Plasma or run
-`~/.local/bin/virt-viewer-qt`. In **System Settings → Keyboard → Shortcuts**,
-add the application and assign **Meta+O** to its launch action. If the key
-already opens another viewer, remove that binding first.
+`~/.local/bin/virt-viewer-qt --domain win10`.
 
 ## Settings
 
@@ -44,15 +73,54 @@ override the saved values. Close the current viewer before switching input modes
 See `--help` for PTP options.
 
 
+## Clipboard synchronization
+
 The optional Windows agent in `guest/` provides clipboard synchronization
 (text and PNG images) over the existing virtio-serial bridge, independently of
 which input mode is selected. Build it on Windows with `guest/build.ps1`.
+
+Add the following channel under `<devices>` in the libvirt domain XML:
+
+```xml
+<channel type='tcp'>
+  <source mode='bind' host='127.0.0.1' service='47291'/>
+  <protocol type='raw'/>
+  <target type='virtio' name='org.local.touchpad.0'/>
+</channel>
+```
+
+The VM needs a virtio-serial controller and the Windows VirtIO serial driver.
+Copy the `guest/` directory to Windows, open PowerShell in that directory and run:
+
+```powershell
+.\build.ps1
+& "$env:TEMP\virt-viewer-qt-guest\win10-bridge-agent.exe"
+```
+
+Run the agent in the logged-in Windows desktop session. If the serial device
+cannot be opened due to permissions, run it with elevated privileges. For
+automatic startup, configure a scheduled task to run the agent at user logon.
+Copy the executable to a permanent location before creating the task.
 
 ## QEMU requirements
 
 The viewer works with standard QEMU builds that support the D-Bus display interface.
 
 For native Precision Touchpad input, build QEMU with [qemu-usb-ptp](https://github.com/Paladin-Tier-2/qemu-usb-ptp/tree/32167982282e90376792a38e41960d3e99846d9a) - The project contains the USB device implementation, installation instructions and libvirt configuration tools.
+
+The project is included as a submodule in `qemu-usb-ptp/`. If you cloned
+without `--recurse-submodules`, run:
+
+```sh
+git submodule update --init --recursive
+```
+
+Follow the submodule's README to build QEMU and prepare the libvirt domain XML.
+Use the path to your compiled QEMU binary when running the XML preparation
+script (`--emulator`). Once the VM is configured, launch the viewer with
+`--ptp-native` or set `touchpad=native` in `viewer.ini` as shown above.
+Native touchpad input uses the built-in Windows Precision Touchpad driver and
+does not require the clipboard agent.
 
 ### Optional display refresh patch
 
