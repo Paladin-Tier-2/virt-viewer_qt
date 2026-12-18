@@ -21,15 +21,12 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
       {QStringLiteral("u"), QStringLiteral("uri")},
       QStringLiteral("Libvirt connection URI"), QStringLiteral("uri"),
       QStringLiteral("qemu:///system"));
-  const QCommandLineOption ptpRelayOption(
-      QStringLiteral("ptp-relay"),
-      QStringLiteral("Enable the experimental native PTP relay"));
   const QCommandLineOption invertPtpScrollOption(
       QStringLiteral("invert-ptp-scroll"),
-      QStringLiteral("Reverse experimental PTP scroll direction"));
+      QStringLiteral("Reverse PTP scroll direction"));
   const QCommandLineOption logPtpOption(
       QStringLiteral("log-ptp-gestures"),
-      QStringLiteral("Log experimental PTP input events"));
+      QStringLiteral("Log PTP input events"));
   const QCommandLineOption nativePtpOption(
       QStringLiteral("ptp-native"),
       QStringLiteral("Connect to native QEMU usb-ptp"));
@@ -38,7 +35,6 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
       QStringLiteral("path"));
   parser.addOption(nativePtpOption);
   parser.addOption(ptpConfigOption);
-  parser.addOption(ptpRelayOption);
   parser.addOption(invertPtpScrollOption);
   parser.addOption(logPtpOption);
   parser.addOption(domainOption);
@@ -73,7 +69,6 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   const Backend backends[] = {
       {mouseOption, "mouse", Touchpad::Mouse},
       {nativePtpOption, "native", Touchpad::Native},
-      {ptpRelayOption, "relay", Touchpad::Relay},
   };
   const auto saved = settings.value("viewer/touchpad", "mouse").toString();
   const Backend *cli = nullptr;
@@ -81,7 +76,7 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   for (const auto &backend : backends) {
     if (parser.isSet(backend.option)) {
       if (cli) {
-        throw std::invalid_argument("Choose one of --mouse, --ptp-native or --ptp-relay");
+        throw std::invalid_argument("Choose either --mouse or --ptp-native");
       }
       cli = &backend;
     }
@@ -92,7 +87,7 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   const auto *selected = cli ? cli : configured;
   if (!selected) {
     throw std::invalid_argument(
-        "viewer/touchpad must be mouse, native or relay");
+        "viewer/touchpad must be mouse or native");
   }
   result.touchpad = selected->type;
 

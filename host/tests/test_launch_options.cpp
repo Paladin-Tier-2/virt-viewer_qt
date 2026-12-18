@@ -41,19 +41,21 @@ int main(int argc, char **argv) {
   CHECK(saved.uri == "test:///default");
   CHECK(saved.touchpad == Touchpad::Native);
 
-  const auto cli = parse({"-d", "other", "-u", "mock:///test", "--ptp-relay",
+  const auto cli = parse({"-d", "other", "-u", "mock:///test", "--ptp-native",
                           "--invert-ptp-scroll", "--log-ptp-gestures",
                           "--ptp-config", "custom.ini"});
   CHECK(cli.domain == "other");
   CHECK(cli.uri == "mock:///test");
-  CHECK(cli.touchpad == Touchpad::Relay);
+  CHECK(cli.touchpad == Touchpad::Native);
   CHECK(cli.invertScroll && cli.logGestures);
   CHECK(cli.ptpConfig == "custom.ini");
   CHECK(parse({"--mouse"}).touchpad == Touchpad::Mouse);
-  CHECK(invalid({"--ptp-native", "--ptp-relay"}));
+  CHECK(invalid({"--ptp-native", "--mouse"}));
   CHECK(invalid({"--domain", ""}));
   CHECK(invalid({"--uri", " "}));
 
+  save("[viewer]\ntouchpad=relay\n");
+  CHECK(invalid({}));
   save("[viewer]\ntouchpad=synthetic\n");
   CHECK(invalid({}));
   save("[viewer]\ntouchpad=typo\n");

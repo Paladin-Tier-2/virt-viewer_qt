@@ -31,7 +31,7 @@ add_executable(virt-viewer-qt
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
     host/src/bridge_client.cpp
-    host/src/ptp_relay.cpp
+    host/src/ptp_input.cpp
     host/src/display_widget.cpp
     host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp

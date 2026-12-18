@@ -13,12 +13,12 @@ class QWheelEvent;
 
 namespace vqt {
 
-// Gesture routing shared by the standalone relay and native QEMU device.
-class PtpRelay final : public QObject {
+// Routes Qt gestures to the native QEMU Precision Touchpad device.
+class PtpInput final : public QObject {
 public:
-    explicit PtpRelay(bool invertScroll, bool logGestures,
-                      bool native = false, const QString &configPath = {});
-    ~PtpRelay() override;
+    explicit PtpInput(bool invertScroll, bool logGestures,
+                      const QString &configPath = {});
+    ~PtpInput() override;
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
     void cancel();
@@ -31,7 +31,7 @@ private:
     void noteInput();
 
     ptp::PtpContactModel model_;
-    // Move the entire transport and its timers with the relay after startup.
+    // Move the entire transport and its timers with the input handler after startup.
     QLocalSocket socket_{this};
     QTcpSocket nativeSocket_{this};
     QIODevice *transport_ = nullptr;

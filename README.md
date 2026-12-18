@@ -34,13 +34,14 @@ uri=qemu:///system
 touchpad=native
 ```
 
-The other input modes are `mouse` and the experimental `relay`. Device settings stay in `touchpad.ini` alongside
+The supported input modes are `mouse` and `native`. Device settings stay in
+`touchpad.ini` alongside
 `viewer.ini`. Examples are installed in
 `~/.local/share/virt-viewer-qt/examples/`.
 
-For a single launch, `--domain`, `--uri`, and one of `--mouse`, `--ptp-native`,
-`--ptp-relay` override the saved values. Close
-the current viewer before switching input modes. See `--help` for PTP options.
+For a single launch, `--domain`, `--uri`, and either `--mouse` or `--ptp-native`
+override the saved values. Close the current viewer before switching input modes.
+See `--help` for PTP options.
 
 
 The optional Windows agent in `guest/` provides clipboard synchronization

@@ -3,7 +3,7 @@
 #include "launch_options.hpp"
 #include "libvirt_fd.hpp"
 #include "main_window.hpp"
-#include "ptp_relay.hpp"
+#include "ptp_input.hpp"
 #include "qemu_dbus.hpp"
 #include "viewer_instance.hpp"
 
@@ -86,7 +86,7 @@ int main(int argc, char *argv[]) {
   // Overlap libvirt and QEMU negotiation with widget construction. A future
   // also covers the case where the worker finishes before the window exists.
   struct Session {
-    std::unique_ptr<vqt::PtpRelay> ptpRelay;
+    std::unique_ptr<vqt::PtpInput> ptpInput;
     std::unique_ptr<vqt::QemuDbusClient> client;
   };
   QPromise<Session> connection;
@@ -101,19 +101,18 @@ int main(int argc, char *argv[]) {
       // RegisterListener can make QEMU wait for our listener to service
       // proxy requests. Finish the PTP exchange before entering that phase.
       Session pending;
-      if (options.touchpad == vqt::Touchpad::Relay ||
-          options.touchpad == vqt::Touchpad::Native) {
-        pending.ptpRelay = std::make_unique<vqt::PtpRelay>(
+      if (options.touchpad == vqt::Touchpad::Native) {
+        pending.ptpInput = std::make_unique<vqt::PtpInput>(
             options.invertScroll, options.logGestures,
-            options.touchpad == vqt::Touchpad::Native, options.ptpConfig);
+            options.ptpConfig);
       }
       QMetaObject::invokeMethod(
           &handshakeTimeout, [&] { handshakeTimeout.start(15000); },
           Qt::QueuedConnection);
       pending.client =
           std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
-      if (pending.ptpRelay) {
-        pending.ptpRelay->moveToThread(app.thread());
+      if (pending.ptpInput) {
+        pending.ptpInput->moveToThread(app.thread());
       }
       connection.addResult(std::move(pending));
     } catch (...) {
@@ -161,7 +160,7 @@ int main(int argc, char *argv[]) {
       session = watcher.future().takeResult();
       bridge = std::make_unique<vqt::BridgeClient>();
       session.client->startListening(display->listenerCallbacks());
-      display->setPtpRelay(session.ptpRelay.get());
+      display->setPtpInput(session.ptpInput.get());
       display->setQemuClient(session.client.get());
       window.show();
       std::clog << "Viewer ready at " << startup.elapsed() << " ms\n";
@@ -184,9 +183,9 @@ int main(int argc, char *argv[]) {
   stop.request_stop();
   worker->wait();
   display->setQemuClient(nullptr);
-  if (session.ptpRelay) {
-    session.ptpRelay->cancel();
-    display->setPtpRelay(nullptr);
+  if (session.ptpInput) {
+    session.ptpInput->cancel();
+    display->setPtpInput(nullptr);
   }
   return result;
 }
