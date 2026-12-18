@@ -77,6 +77,11 @@ int main(int argc, char **argv) {
     }
   }
 
+  fence.initialize(EGL_NO_DISPLAY);
+  if (fence.submit(*gl)) {
+    return fail("Fallback submission returned a fence without EGL");
+  }
+
   GLint draw = 0;
   GLint read = 0;
   std::array<GLint, 4> viewport{};
