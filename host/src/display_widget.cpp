@@ -1,5 +1,4 @@
 #include "display_widget.hpp"
-#include "bridge_client.hpp"
 #include "ptp_relay.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
@@ -66,26 +65,10 @@ DisplayWidget::DisplayWidget(QWidget *parent)
   resizeTimer_.setSingleShot(true);
   resizeTimer_.setInterval(120);
   connect(&resizeTimer_, &QTimer::timeout, this, &DisplayWidget::submitUIInfo);
-  gestureHeartbeatTimer_.setInterval(100);
-  gestureHeartbeatTimer_.setTimerType(Qt::PreciseTimer);
-  connect(&gestureHeartbeatTimer_, &QTimer::timeout, this, [this] {
-    const auto heartbeat = gestures_.heartbeat();
-    if (!heartbeat) {
-      gestureHeartbeatTimer_.stop();
-      return;
-    }
-    if (bridgeClient_ == nullptr || !bridgeClient_->sendGesture(*heartbeat)) {
-      gestureHeartbeatTimer_.stop();
-      gestures_.onFocusLost();
-      pinchScale_ = 1.0F;
-      pinchActive_ = false;
-    }
-  });
 }
 
 DisplayWidget::~DisplayWidget() {
   resizeTimer_.stop();
-  gestureHeartbeatTimer_.stop();
   qInfo() << "Display backing summary: software frames="
           << paintedSoftwareFrames_ << "DMA-BUF frames=" << paintedDmaBufFrames_
           << "DMA-BUF import attempts=" << dmaBufImportAttempts_
@@ -121,16 +104,6 @@ DisplayWidget::~DisplayWidget() {
   } else {
     destroyBacking();
   }
-}
-
-QPointF
-DisplayWidget::normalizedGesturePosition(const QPointF &position) const {
-  const qreal normalizedX =
-      width() > 0 ? position.x() / static_cast<qreal>(width()) : 0.5;
-  const qreal normalizedY =
-      height() > 0 ? position.y() / static_cast<qreal>(height()) : 0.5;
-  return QPointF(std::clamp(normalizedX, 0.0, 1.0),
-                 std::clamp(normalizedY, 0.0, 1.0));
 }
 
 QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
@@ -178,14 +151,6 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
 void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
   qemuClient_ = client;
   scheduleResize();
-}
-
-void DisplayWidget::setBridgeClient(BridgeClient *client) noexcept {
-  bridgeClient_ = client;
-}
-
-void DisplayWidget::setSyntheticTouchEnabled(bool enabled) noexcept {
-  syntheticTouchEnabled_ = enabled;
 }
 
 void DisplayWidget::setFullscreenToggleHandler(std::function<void()> handler) {
@@ -394,17 +359,6 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
   const QInputDevice *device = event->device();
   const bool isTouchpad = device != nullptr &&
       device->type() == QInputDevice::DeviceType::TouchPad;
-  if (isTouchpad && syntheticTouchEnabled_) {
-    const QPoint delta = event->pixelDelta();
-    const QPointF anchor = normalizedGesturePosition(event->position());
-    sendGestures(gestures_.onTouchpadScroll(
-        static_cast<float>(delta.x()), static_cast<float>(delta.y()),
-        event->phase() == Qt::ScrollEnd, static_cast<float>(anchor.x()),
-        static_cast<float>(anchor.y())));
-    event->accept();
-    return;
-  }
-
   QPoint delta = event->angleDelta();
   if (isTouchpad) {
     // Convert fractional wheel angles into conventional 120-unit detents.
@@ -445,9 +399,6 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
   } else {
     pressedKeys_.releaseAll();
   }
-  sendGestures(gestures_.onFocusLost());
-  pinchScale_ = 1.0F;
-  pinchActive_ = false;
   QOpenGLWidget::focusOutEvent(event);
 }
 
@@ -455,9 +406,6 @@ void DisplayWidget::leaveEvent(QEvent *event) {
   if (ptpRelay_) {
     ptpRelay_->cancel();
   }
-  sendGestures(gestures_.onFocusLost());
-  pinchScale_ = 1.0F;
-  pinchActive_ = false;
   QOpenGLWidget::leaveEvent(event);
 }
 
@@ -468,50 +416,8 @@ bool DisplayWidget::event(QEvent *event) {
     return true;
   }
   if (event->type() == QEvent::NativeGesture) {
-    if (!syntheticTouchEnabled_) {
-      event->accept();
-      return true;
-    }
-    const auto handlerStarted = std::chrono::steady_clock::now();
-    auto *gesture = static_cast<QNativeGestureEvent *>(event);
-    const bool zoomUpdate = gesture->gestureType() == Qt::ZoomNativeGesture;
-    const QPointF delta = gesture->delta();
-    const QPointF anchor = normalizedGesturePosition(gesture->position());
-    switch (gesture->gestureType()) {
-    case Qt::ZoomNativeGesture: {
-      if (!pinchActive_) {
-        pinchScale_ = 1.0F;
-      }
-      const qreal factor = 1.0 + gesture->value();
-      if (std::isfinite(factor) && factor > 0.0) {
-        pinchScale_ =
-            std::clamp(pinchScale_ * static_cast<float>(factor), 0.01F, 100.0F);
-        pinchActive_ = true;
-        sendGestures(gestures_.onPinch(
-            wire::GesturePhase::Update, static_cast<float>(delta.x()),
-            static_cast<float>(delta.y()), pinchScale_,
-            static_cast<float>(anchor.x()), static_cast<float>(anchor.y())));
-      }
-      event->accept();
-      recordNativeGestureEvent(handlerStarted, zoomUpdate);
-      return true;
-    }
-    case Qt::EndNativeGesture:
-      if (!pinchActive_) {
-        recordNativeGestureEvent(handlerStarted, zoomUpdate);
-        return QOpenGLWidget::event(event);
-      }
-      sendGestures(
-          gestures_.onPinch(wire::GesturePhase::End, 0.0F, 0.0F, pinchScale_));
-      pinchScale_ = 1.0F;
-      pinchActive_ = false;
-      event->accept();
-      recordNativeGestureEvent(handlerStarted, zoomUpdate);
-      return true;
-    default:
-      recordNativeGestureEvent(handlerStarted, zoomUpdate);
-      return QOpenGLWidget::event(event);
-    }
+    event->accept();
+    return true;
   }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
   if (event->type() == QEvent::DevicePixelRatioChange) {
@@ -519,64 +425,6 @@ bool DisplayWidget::event(QEvent *event) {
   }
 #endif
   return QOpenGLWidget::event(event);
-}
-
-void DisplayWidget::recordNativeGestureEvent(
-    std::chrono::steady_clock::time_point started, bool zoomUpdate) {
-  using Clock = std::chrono::steady_clock;
-  const auto completed = Clock::now();
-  const auto handlerNanoseconds = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(completed - started)
-          .count());
-  if (nativeGestureEvents_ == 0) {
-    nativeGestureWindowStart_ = started;
-    lastNativeGestureEvent_ = Clock::time_point{};
-  }
-  if (lastNativeGestureEvent_ != Clock::time_point{}) {
-    const auto gapNanoseconds = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            completed - lastNativeGestureEvent_)
-            .count());
-    maxNativeGestureGapNanoseconds_ =
-        std::max(maxNativeGestureGapNanoseconds_, gapNanoseconds);
-  }
-  lastNativeGestureEvent_ = completed;
-  ++nativeGestureEvents_;
-  if (zoomUpdate) {
-    ++nativeZoomUpdates_;
-  }
-  nativeGestureHandlerNanoseconds_ += handlerNanoseconds;
-  maxNativeGestureHandlerNanoseconds_ =
-      std::max(maxNativeGestureHandlerNanoseconds_, handlerNanoseconds);
-
-  const auto windowNanoseconds =
-      std::chrono::duration_cast<std::chrono::nanoseconds>(
-          completed - nativeGestureWindowStart_)
-          .count();
-  if (windowNanoseconds < 10'000'000'000LL) {
-    return;
-  }
-
-  const double seconds = static_cast<double>(windowNanoseconds) / 1.0e9;
-  qInfo() << "Qt native gesture window:" << nativeGestureEvents_ << "events at"
-          << static_cast<double>(nativeGestureEvents_) / seconds
-          << "Hz; zoom updates"
-          << static_cast<double>(nativeZoomUpdates_) / seconds
-          << "Hz; mean/max handler"
-          << static_cast<double>(nativeGestureHandlerNanoseconds_) /
-                 static_cast<double>(nativeGestureEvents_) / 1.0e6
-          << "/"
-          << static_cast<double>(maxNativeGestureHandlerNanoseconds_) / 1.0e6
-          << "ms; max event gap"
-          << static_cast<double>(maxNativeGestureGapNanoseconds_) / 1.0e6
-          << "ms";
-  nativeGestureWindowStart_ = completed;
-  lastNativeGestureEvent_ = completed;
-  nativeGestureEvents_ = 0;
-  nativeZoomUpdates_ = 0;
-  nativeGestureHandlerNanoseconds_ = 0;
-  maxNativeGestureHandlerNanoseconds_ = 0;
-  maxNativeGestureGapNanoseconds_ = 0;
 }
 
 void DisplayWidget::reportDmaBufPerformance() {
@@ -1039,31 +887,6 @@ void DisplayWidget::sendWheelButton(std::uint32_t button) {
   if (qemuClient_ != nullptr) {
     qemuClient_->sendMouseButton(button, true);
     qemuClient_->sendMouseButton(button, false);
-  }
-}
-
-void DisplayWidget::sendGestures(
-    const std::vector<wire::TouchGesture> &gestures) {
-  if (bridgeClient_ == nullptr) {
-    gestures_.onFocusLost();
-    pinchScale_ = 1.0F;
-    pinchActive_ = false;
-    gestureHeartbeatTimer_.stop();
-    return;
-  }
-  for (const auto &gesture : gestures) {
-    if (!bridgeClient_->sendGesture(gesture)) {
-      gestures_.onFocusLost();
-      pinchScale_ = 1.0F;
-      pinchActive_ = false;
-      gestureHeartbeatTimer_.stop();
-      return;
-    }
-  }
-  if (gestures_.active()) {
-    gestureHeartbeatTimer_.start();
-  } else {
-    gestureHeartbeatTimer_.stop();
   }
 }
 

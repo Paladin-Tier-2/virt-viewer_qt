@@ -4,7 +4,7 @@
 
 namespace vqt {
 
-enum class Touchpad { Mouse, Native, Relay, Synthetic };
+enum class Touchpad { Mouse, Native, Relay };
 
 struct LaunchOptions {
   QString domain;

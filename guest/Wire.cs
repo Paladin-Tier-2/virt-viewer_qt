@@ -5,17 +5,8 @@ namespace Win10Bridge
 {
     public enum WireMessageType : byte
     {
-        TouchGesture = 1,
         ClipboardTextUtf8 = 2,
         ClipboardImagePng = 3
-    }
-
-    public enum GesturePhase : byte
-    {
-        Begin = 0,
-        Update = 1,
-        End = 2,
-        Cancel = 3
     }
 
     public enum DecodeStatus
@@ -32,25 +23,8 @@ namespace Win10Bridge
         }
 
         public WireMessageType Type { get; private set; }
-        public GesturePhase Phase { get; private set; }
-        public float DeltaX { get; private set; }
-        public float DeltaY { get; private set; }
-        public float Scale { get; private set; }
         public string Text { get; private set; }
         public byte[] ImagePng { get; private set; }
-
-        public static WireMessage Touch(GesturePhase phase, float dx, float dy, float scale)
-        {
-            // Begin carries normalized anchor coordinates; other phases carry pixel deltas.
-            return new WireMessage
-            {
-                Type = WireMessageType.TouchGesture,
-                Phase = phase,
-                DeltaX = dx,
-                DeltaY = dy,
-                Scale = scale
-            };
-        }
 
         public static WireMessage ClipboardText(string text)
         {
@@ -74,7 +48,6 @@ namespace Win10Bridge
     public static class Wire
     {
         public const int HeaderSize = 12;
-        public const int TouchPayloadSize = 16;
         public const int MaxTextBytes = 4 * 1024 * 1024;
         public const int MaxPngBytes = 16 * 1024 * 1024;
         public const int MaxImagePixels = 16 * 1024 * 1024;
@@ -98,31 +71,7 @@ namespace Win10Bridge
 
             byte type;
             byte[] payload;
-            if (message.Type == WireMessageType.TouchGesture)
-            {
-                if ((byte)message.Phase > (byte)GesturePhase.Cancel)
-                {
-                    throw new ArgumentException("Invalid gesture phase", "message");
-                }
-                if (Single.IsNaN(message.DeltaX) || Single.IsInfinity(message.DeltaX)
-                    || Single.IsNaN(message.DeltaY) || Single.IsInfinity(message.DeltaY)
-                    || Single.IsNaN(message.Scale) || Single.IsInfinity(message.Scale))
-                {
-                    throw new ArgumentException("Gesture values must be finite", "message");
-                }
-                if (message.Scale <= 0.0f)
-                {
-                    throw new ArgumentException("Gesture scale must be positive", "message");
-                }
-
-                type = (byte)WireMessageType.TouchGesture;
-                payload = new byte[TouchPayloadSize];
-                payload[0] = (byte)message.Phase;
-                WriteSingleLittleEndian(payload, 4, message.DeltaX);
-                WriteSingleLittleEndian(payload, 8, message.DeltaY);
-                WriteSingleLittleEndian(payload, 12, message.Scale);
-            }
-            else if (message.Type == WireMessageType.ClipboardTextUtf8)
+            if (message.Type == WireMessageType.ClipboardTextUtf8)
             {
                 if (message.Text == null)
                 {
@@ -189,15 +138,7 @@ namespace Win10Bridge
             byte type = buffer[offset + 5];
             uint payloadLength = ReadUInt32LittleEndian(buffer, offset + 8);
             uint maximum;
-            if (type == (byte)WireMessageType.TouchGesture)
-            {
-                if (payloadLength != TouchPayloadSize)
-                {
-                    return DecodeStatus.Invalid;
-                }
-                maximum = TouchPayloadSize;
-            }
-            else if (type == (byte)WireMessageType.ClipboardTextUtf8)
+            if (type == (byte)WireMessageType.ClipboardTextUtf8)
             {
                 maximum = MaxTextBytes;
             }
@@ -221,26 +162,7 @@ namespace Win10Bridge
             }
 
             int payloadOffset = offset + HeaderSize;
-            if (type == (byte)WireMessageType.TouchGesture)
-            {
-                byte phase = buffer[payloadOffset];
-                if (phase > (byte)GesturePhase.Cancel || buffer[payloadOffset + 1] != 0
-                    || buffer[payloadOffset + 2] != 0 || buffer[payloadOffset + 3] != 0)
-                {
-                    return DecodeStatus.Invalid;
-                }
-                float dx = ReadSingleLittleEndian(buffer, payloadOffset + 4);
-                float dy = ReadSingleLittleEndian(buffer, payloadOffset + 8);
-                float scale = ReadSingleLittleEndian(buffer, payloadOffset + 12);
-                if (Single.IsNaN(dx) || Single.IsInfinity(dx) || Single.IsNaN(dy)
-                    || Single.IsInfinity(dy) || Single.IsNaN(scale) || Single.IsInfinity(scale)
-                    || scale <= 0.0f)
-                {
-                    return DecodeStatus.Invalid;
-                }
-                message = WireMessage.Touch((GesturePhase)phase, dx, dy, scale);
-            }
-            else if (type == (byte)WireMessageType.ClipboardTextUtf8)
+            if (type == (byte)WireMessageType.ClipboardTextUtf8)
             {
                 try
                 {
@@ -308,25 +230,5 @@ namespace Win10Bridge
                 | ((uint)bytes[offset + 2] << 16) | ((uint)bytes[offset + 3] << 24);
         }
 
-        private static void WriteSingleLittleEndian(byte[] bytes, int offset, float value)
-        {
-            byte[] raw = BitConverter.GetBytes(value);
-            if (!BitConverter.IsLittleEndian)
-            {
-                Array.Reverse(raw);
-            }
-            Buffer.BlockCopy(raw, 0, bytes, offset, 4);
-        }
-
-        private static float ReadSingleLittleEndian(byte[] bytes, int offset)
-        {
-            byte[] raw = new byte[4];
-            Buffer.BlockCopy(bytes, offset, raw, 0, 4);
-            if (!BitConverter.IsLittleEndian)
-            {
-                Array.Reverse(raw);
-            }
-            return BitConverter.ToSingle(raw, 0);
-        }
     }
 }

@@ -2,7 +2,6 @@
 
 #include "dmabuf_snapshot.hpp"
 #include "frame_fence.hpp"
-#include "gesture.hpp"
 #include "keymap.hpp"
 #include "qemu_dbus.hpp"
 #include "unique_fd.hpp"
@@ -35,7 +34,6 @@ class QNativeGestureEvent;
 
 namespace vqt {
 
-class BridgeClient;
 class PtpRelay;
 class FullscreenTextureRenderer;
 
@@ -46,9 +44,7 @@ public:
 
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
-  void setBridgeClient(BridgeClient *client) noexcept;
   void setPtpRelay(PtpRelay *relay) noexcept { ptpRelay_ = relay; }
-  void setSyntheticTouchEnabled(bool enabled) noexcept;
   void setFullscreenToggleHandler(std::function<void()> handler);
 
 protected:
@@ -96,8 +92,6 @@ private:
                     wire::Bytes data);
   UniqueFd consumeDmaBufUpdate();
   bool drawTexture(GLuint texture, bool y0Top);
-  void recordNativeGestureEvent(std::chrono::steady_clock::time_point started,
-                                bool zoomUpdate);
   void reportDmaBufPerformance();
   void showScanoutError(const QString &message);
   void clearScanoutError();
@@ -107,13 +101,10 @@ private:
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
   void sendWheelButton(std::uint32_t button);
-  void sendGestures(const std::vector<wire::TouchGesture> &gestures);
-  QPointF normalizedGesturePosition(const QPointF &position) const;
   static std::optional<QImage::Format>
   softwareImageFormat(std::uint32_t pixmanFormat);
 
   QemuDbusClient *qemuClient_ = nullptr;
-  BridgeClient *bridgeClient_ = nullptr;
   PtpRelay *ptpRelay_ = nullptr;
   QOpenGLFunctions *gl_ = nullptr;
   std::unique_ptr<FullscreenTextureRenderer> renderer_;
@@ -132,13 +123,8 @@ private:
   std::uint32_t lastUiWidth_ = 0;
   std::uint32_t lastUiHeight_ = 0;
   PressedKeySet pressedKeys_;
-  GestureMachine gestures_;
-  float pinchScale_ = 1.0F;
-  bool pinchActive_ = false;
-  bool syntheticTouchEnabled_ = false;
   QPoint touchpadWheelRemainder_;
   QTimer resizeTimer_;
-  QTimer gestureHeartbeatTimer_;
   std::function<void()> fullscreenToggleHandler_;
   QLabel *scanoutError_ = nullptr;
   QCursor guestCursor_;
@@ -155,13 +141,6 @@ private:
   std::uint64_t submissionTimeNanoseconds_ = 0;
   std::uint64_t submissionSamples_ = 0;
   std::uint64_t maxSubmissionWindowNanoseconds_ = 0;
-  std::chrono::steady_clock::time_point nativeGestureWindowStart_;
-  std::chrono::steady_clock::time_point lastNativeGestureEvent_;
-  std::uint64_t nativeGestureEvents_ = 0;
-  std::uint64_t nativeZoomUpdates_ = 0;
-  std::uint64_t nativeGestureHandlerNanoseconds_ = 0;
-  std::uint64_t maxNativeGestureHandlerNanoseconds_ = 0;
-  std::uint64_t maxNativeGestureGapNanoseconds_ = 0;
   std::chrono::steady_clock::time_point dmaBufMetricsWindowStart_;
   std::uint64_t lastReportedDmaBufUpdateCalls_ = 0;
   std::uint64_t lastReportedDmaBufUpdatesRendered_ = 0;
