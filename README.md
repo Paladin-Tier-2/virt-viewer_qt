@@ -11,7 +11,7 @@ cd virt-viewer_qt
 
 Use a C++20 compiler, CMake 3.20+, Ninja, Qt 6, OpenGL/EGL, GIO (including
 gio-unix), Pixman, libdrm headers and pkg-config. The viewer loads
-`libvirt.so.0` at runtime. Your user needs permission to open the domain's
+`libvirt.so.0` at runtime, your user needs permission to open the domain's
 graphics console and to start or resume it.
 
 ```sh
