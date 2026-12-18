@@ -4,6 +4,10 @@
 #include "scanout.hpp"
 
 #include <gio/gunixfdlist.h>
+#include <glib-unix.h>
+#include <poll.h>
+#include <algorithm>
+#include <cerrno>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -303,7 +307,27 @@ QemuDbusClient::~QemuDbusClient() {
   release();
 }
 
+void QemuDbusClient::completeRead(int fd, bool success) {
+  auto it = std::find_if(reads_.begin(), reads_.end(),
+                         [fd](const auto &read) { return read.fence.get() == fd; });
+  if (success) {
+    g_dbus_method_invocation_return_value(it->reply, nullptr);
+  } else {
+    g_dbus_method_invocation_return_error_literal(
+        it->reply, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "DMA-BUF GPU fence failed");
+  }
+  reads_.erase(it);
+}
+
 void QemuDbusClient::release() noexcept {
+  // The event loop has stopped. Drain outstanding reads before disconnecting.
+  while (!reads_.empty()) {
+    auto &read = reads_.back();
+    g_source_remove(read.watch);
+    pollfd pfd{read.fence.get(), POLLIN, 0};
+    while (poll(&pfd, 1, -1) < 0 && errno == EINTR) {}
+    completeRead(pfd.fd, pfd.revents == POLLIN);
+  }
   if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
     g_dbus_connection_unregister_object(listenerConnection_,
                                         listenerRegistration_);
@@ -507,7 +531,18 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                 height);
     }
     if (callbacks_.updateDmaBuf) {
-      callbacks_.updateDmaBuf();
+      auto fence = callbacks_.updateDmaBuf();
+      if (fence) {
+        // GIO transfers the invocation to us. Delay its sole reply until
+        // the copy into private storage has completed.
+        auto watch = g_unix_fd_add(fence.get(), G_IO_IN,
+            [](int fd, GIOCondition events, gpointer data) -> gboolean {
+              static_cast<QemuDbusClient *>(data)->completeRead(fd, events == G_IO_IN);
+              return G_SOURCE_REMOVE;
+            }, this);
+        reads_.push_back({std::move(fence), invocation, watch});
+        return;
+      }
     }
   } else if (g_str_equal(methodName, "MouseSet")) {
     ++mouseSetCalls_;

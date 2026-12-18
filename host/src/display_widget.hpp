@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dmabuf_snapshot.hpp"
+#include "frame_fence.hpp"
 #include "gesture.hpp"
 #include "keymap.hpp"
 #include "qemu_dbus.hpp"
@@ -93,7 +94,7 @@ private:
                       std::uint32_t format, wire::Bytes data);
   void defineCursor(int width, int height, int hotX, int hotY,
                     wire::Bytes data);
-  void consumeDmaBufUpdate();
+  UniqueFd consumeDmaBufUpdate();
   bool drawTexture(GLuint texture, bool y0Top);
   void recordNativeGestureEvent(std::chrono::steady_clock::time_point started,
                                 bool zoomUpdate);
@@ -124,6 +125,8 @@ private:
   ScanoutBacking backing_ = NoBacking{};
   GLuint texture_ = 0;
   DmaBufSnapshot dmaBufSnapshot_;
+  FrameFence frameFence_;
+  std::uint64_t exportedFences_ = 0;
   std::uint32_t guestWidth_ = 0;
   std::uint32_t guestHeight_ = 0;
   std::uint32_t lastUiWidth_ = 0;
@@ -149,9 +152,9 @@ private:
   std::uint64_t dmaBufUpdatesRendered_ = 0;
   std::uint64_t paintCpuTimeNanoseconds_ = 0;
   std::uint64_t paintCpuSamples_ = 0;
-  std::uint64_t glFinishTimeNanoseconds_ = 0;
-  std::uint64_t glFinishSamples_ = 0;
-  std::uint64_t maxGlFinishWindowNanoseconds_ = 0;
+  std::uint64_t submissionTimeNanoseconds_ = 0;
+  std::uint64_t submissionSamples_ = 0;
+  std::uint64_t maxSubmissionWindowNanoseconds_ = 0;
   std::chrono::steady_clock::time_point nativeGestureWindowStart_;
   std::chrono::steady_clock::time_point lastNativeGestureEvent_;
   std::uint64_t nativeGestureEvents_ = 0;
@@ -164,8 +167,8 @@ private:
   std::uint64_t lastReportedDmaBufUpdatesRendered_ = 0;
   std::uint64_t lastReportedPaintCpuTimeNanoseconds_ = 0;
   std::uint64_t lastReportedPaintCpuSamples_ = 0;
-  std::uint64_t lastReportedGlFinishTimeNanoseconds_ = 0;
-  std::uint64_t lastReportedGlFinishSamples_ = 0;
+  std::uint64_t lastReportedSubmissionTimeNanoseconds_ = 0;
+  std::uint64_t lastReportedSubmissionSamples_ = 0;
   std::array<std::uint64_t, 4> dmaBufIntervalBuckets_{};
   std::optional<std::chrono::steady_clock::time_point> firstDmaBufUpdate_;
   std::optional<std::chrono::steady_clock::time_point> lastDmaBufUpdate_;

@@ -17,8 +17,8 @@ struct QemuDisplayCallbacks {
   std::function<void(UniqueFd, std::uint32_t, std::uint32_t, std::uint32_t,
                      std::uint32_t, std::uint64_t, bool)>
       scanoutDmaBuf;
-  // Return only after the shared framebuffer is no longer being sampled.
-  std::function<void()> updateDmaBuf;
+  // An empty fence means the GPU has already finished sampling.
+  std::function<UniqueFd()> updateDmaBuf;
   std::function<void(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
                      wire::Bytes)>
       scanoutSoftware;
@@ -58,6 +58,13 @@ private:
                  GVariant *parameters);
   void release() noexcept;
 
+  struct PendingRead {
+    UniqueFd fence;
+    GDBusMethodInvocation *reply;
+    guint watch;
+  };
+  std::vector<PendingRead> reads_;
+  void completeRead(int fd, bool success);
   GDBusConnection *mainConnection_ = nullptr;
   GDBusConnection *listenerConnection_ = nullptr;
   GDBusNodeInfo *listenerNode_ = nullptr;

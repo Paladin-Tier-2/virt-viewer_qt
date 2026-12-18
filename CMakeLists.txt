@@ -34,6 +34,7 @@ add_executable(virt-viewer-qt
     host/src/bridge_client.cpp
     host/src/ptp_relay.cpp
     host/src/display_widget.cpp
+    host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp
     host/src/fullscreen_texture_renderer.cpp
     host/src/main_window.cpp
@@ -123,10 +124,11 @@ if(BUILD_TESTING)
 
     add_executable(test_dmabuf_snapshot
         host/tests/test_dmabuf_snapshot.cpp
+        host/src/frame_fence.cpp
         host/src/dmabuf_snapshot.cpp
     )
     target_include_directories(test_dmabuf_snapshot PRIVATE host/src)
-    target_link_libraries(test_dmabuf_snapshot PRIVATE Qt6::Gui Qt6::OpenGL)
+    target_link_libraries(test_dmabuf_snapshot PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::EGL)
     add_test(NAME dmabuf_snapshot COMMAND test_dmabuf_snapshot)
     set_tests_properties(dmabuf_snapshot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 endif()

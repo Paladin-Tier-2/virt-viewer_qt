@@ -92,7 +92,7 @@ DisplayWidget::~DisplayWidget() {
           << "successes=" << dmaBufImportSuccesses_
           << "failures=" << dmaBufImportFailures_;
   qInfo() << "DMA-BUF updates:" << dmaBufUpdateCalls_
-          << "rendered synchronously:" << dmaBufUpdatesRendered_
+          << "captures:" << dmaBufUpdatesRendered_ << "native fences:" << exportedFences_
           << "interval buckets (<4.17, 4.17-8.33, 8.33-16.67, >=16.67 ms):"
           << dmaBufIntervalBuckets_;
   if (firstDmaBufUpdate_ && lastDmaBufUpdate_ &&
@@ -104,13 +104,13 @@ DisplayWidget::~DisplayWidget() {
             << static_cast<double>(dmaBufUpdateCalls_ - 1) / intervalSeconds
             << "Hz over" << intervalSeconds << "seconds";
   }
-  if (paintCpuSamples_ != 0 && glFinishSamples_ != 0) {
+  if (paintCpuSamples_ != 0 && submissionSamples_ != 0) {
     qInfo() << "DMA-BUF update mean snapshot process CPU time:"
             << static_cast<double>(paintCpuTimeNanoseconds_) /
                    static_cast<double>(paintCpuSamples_) / 1.0e6
-            << "ms; mean glFinish wait:"
-            << static_cast<double>(glFinishTimeNanoseconds_) /
-                   static_cast<double>(glFinishSamples_) / 1.0e6
+            << "ms; mean GPU submission:"
+            << static_cast<double>(submissionTimeNanoseconds_) /
+                   static_cast<double>(submissionSamples_) / 1.0e6
             << "ms";
   }
   if (context() != nullptr && isValid()) {
@@ -141,7 +141,7 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
         setDmaBuf(std::move(fd), width, height, stride, fourcc, modifier,
                   y0Top);
       },
-      [this] { consumeDmaBufUpdate(); },
+      [this] { return consumeDmaBufUpdate(); },
       [this](std::uint32_t width, std::uint32_t height, std::uint32_t stride,
              std::uint32_t format, wire::Bytes data) {
         setSoftwareScanout(width, height, stride, format, std::move(data));
@@ -215,6 +215,7 @@ void DisplayWidget::initializeGL() {
   }
 
   eglDisplay_ = eglGetCurrentDisplay();
+  frameFence_.initialize(eglDisplay_);
   createImage_ = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(
       eglGetProcAddress("eglCreateImageKHR"));
   destroyImage_ = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
@@ -596,22 +597,22 @@ void DisplayWidget::reportDmaBufPerformance() {
   const auto paintCpuTime =
       paintCpuTimeNanoseconds_ - lastReportedPaintCpuTimeNanoseconds_;
   const auto paintCpuSamples = paintCpuSamples_ - lastReportedPaintCpuSamples_;
-  const auto glFinishTime =
-      glFinishTimeNanoseconds_ - lastReportedGlFinishTimeNanoseconds_;
-  const auto glFinishSamples = glFinishSamples_ - lastReportedGlFinishSamples_;
+  const auto submissionTime =
+      submissionTimeNanoseconds_ - lastReportedSubmissionTimeNanoseconds_;
+  const auto submissionSamples = submissionSamples_ - lastReportedSubmissionSamples_;
   qInfo() << "DMA-BUF window:" << updateCalls << "updates at"
           << static_cast<double>(updateCalls) / seconds << "Hz;"
-          << renderedUpdates << "synchronous captures; mean snapshot CPU"
+          << renderedUpdates << "captures; mean snapshot CPU"
           << (paintCpuSamples == 0
                   ? 0.0
                   : static_cast<double>(paintCpuTime) /
                         static_cast<double>(paintCpuSamples) / 1.0e6)
-          << "ms; mean/max glFinish"
-          << (glFinishSamples == 0
+          << "ms; mean/max GPU submission"
+          << (submissionSamples == 0
                   ? 0.0
-                  : static_cast<double>(glFinishTime) /
-                        static_cast<double>(glFinishSamples) / 1.0e6)
-          << "/" << static_cast<double>(maxGlFinishWindowNanoseconds_) / 1.0e6
+                  : static_cast<double>(submissionTime) /
+                        static_cast<double>(submissionSamples) / 1.0e6)
+          << "/" << static_cast<double>(maxSubmissionWindowNanoseconds_) / 1.0e6
           << "ms";
 
   dmaBufMetricsWindowStart_ = now;
@@ -619,9 +620,9 @@ void DisplayWidget::reportDmaBufPerformance() {
   lastReportedDmaBufUpdatesRendered_ = dmaBufUpdatesRendered_;
   lastReportedPaintCpuTimeNanoseconds_ = paintCpuTimeNanoseconds_;
   lastReportedPaintCpuSamples_ = paintCpuSamples_;
-  lastReportedGlFinishTimeNanoseconds_ = glFinishTimeNanoseconds_;
-  lastReportedGlFinishSamples_ = glFinishSamples_;
-  maxGlFinishWindowNanoseconds_ = 0;
+  lastReportedSubmissionTimeNanoseconds_ = submissionTimeNanoseconds_;
+  lastReportedSubmissionSamples_ = submissionSamples_;
+  maxSubmissionWindowNanoseconds_ = 0;
 }
 
 void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
@@ -662,8 +663,9 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
   update();
 }
 
-void DisplayWidget::consumeDmaBufUpdate() {
-  const auto consume = [this] {
+UniqueFd DisplayWidget::consumeDmaBufUpdate() {
+  UniqueFd fence;
+  const auto consume = [this, &fence] {
     const auto now = std::chrono::steady_clock::now();
     ++dmaBufUpdateCalls_;
     if (dmaBufUpdateCalls_ == 1) {
@@ -727,16 +729,23 @@ void DisplayWidget::consumeDmaBufUpdate() {
       ++paintCpuSamples_;
     }
     // Finish reading QEMU's shared buffer before acknowledging the update.
-    const auto finishStart = std::chrono::steady_clock::now();
-    gl_->glFinish();
-    const auto finishNanoseconds = static_cast<std::uint64_t>(
+    const auto submitStart = std::chrono::steady_clock::now();
+    if (rendered) {
+      fence = frameFence_.submit(*gl_);
+      if (fence) {
+        ++exportedFences_;
+      }
+    } else {
+      gl_->glFinish();
+    }
+    const auto submitNanoseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - finishStart)
+            std::chrono::steady_clock::now() - submitStart)
             .count());
-    glFinishTimeNanoseconds_ += finishNanoseconds;
-    maxGlFinishWindowNanoseconds_ =
-        std::max(maxGlFinishWindowNanoseconds_, finishNanoseconds);
-    ++glFinishSamples_;
+    submissionTimeNanoseconds_ += submitNanoseconds;
+    maxSubmissionWindowNanoseconds_ =
+        std::max(maxSubmissionWindowNanoseconds_, submitNanoseconds);
+    ++submissionSamples_;
     if (rendered) {
       ++dmaBufUpdatesRendered_;
     }
@@ -754,7 +763,7 @@ void DisplayWidget::consumeDmaBufUpdate() {
 
   if (QThread::currentThread() == thread()) {
     consume();
-    return;
+    return fence;
   }
 
   std::exception_ptr failure;
@@ -775,6 +784,7 @@ void DisplayWidget::consumeDmaBufUpdate() {
   if (failure) {
     std::rethrow_exception(failure);
   }
+  return fence;
 }
 
 void DisplayWidget::setSoftwareScanout(std::uint32_t width,

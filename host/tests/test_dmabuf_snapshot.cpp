@@ -1,3 +1,5 @@
+#include "frame_fence.hpp"
+#include <poll.h>
 #include "dmabuf_snapshot.hpp"
 
 #include <QGuiApplication>
@@ -65,7 +67,15 @@ int main(int argc, char **argv) {
       })) {
     return fail("Snapshot capture failed");
   }
-  gl->glFinish();
+  vqt::FrameFence fence;
+  fence.initialize(eglGetCurrentDisplay());
+  auto completion = fence.submit(*gl);
+  if (completion) {
+    pollfd event{completion.get(), POLLIN, 0};
+    if (poll(&event, 1, 2000) != 1 || event.revents != POLLIN) {
+      return fail("Snapshot fence did not signal");
+    }
+  }
 
   GLint draw = 0;
   GLint read = 0;
