@@ -10,27 +10,9 @@
 namespace vqt::wire {
 
 inline constexpr std::size_t HeaderSize = 12;
-inline constexpr std::size_t TouchPayloadSize = 16;
 inline constexpr std::size_t MaxTextBytes = 4U * 1024U * 1024U;
 inline constexpr std::size_t MaxPngBytes = 16U * 1024U * 1024U;
 inline constexpr std::size_t MaxImagePixels = 16U * 1024U * 1024U;
-
-enum class GesturePhase : std::uint8_t {
-    Begin = 0,
-    Update = 1,
-    End = 2,
-    Cancel = 3,
-};
-
-struct TouchGesture {
-    GesturePhase phase;
-    // Begin carries normalized anchor coordinates; other phases carry pixel deltas.
-    float dxPx;
-    float dyPx;
-    float scale;
-
-    friend bool operator==(const TouchGesture&, const TouchGesture&) = default;
-};
 
 struct ClipboardTextUtf8 {
     std::string text;
@@ -44,7 +26,7 @@ struct ClipboardImagePng {
     friend bool operator==(const ClipboardImagePng&, const ClipboardImagePng&) = default;
 };
 
-using Message = std::variant<TouchGesture, ClipboardTextUtf8, ClipboardImagePng>;
+using Message = std::variant<ClipboardTextUtf8, ClipboardImagePng>;
 using Bytes = std::vector<std::uint8_t>;
 
 enum class FrameError {
@@ -53,12 +35,7 @@ enum class FrameError {
     UnsupportedVersion,
     UnknownMessageType,
     NonZeroFlags,
-    InvalidPayloadLength,
     PayloadTooLarge,
-    InvalidGesturePhase,
-    NonZeroPadding,
-    NonFiniteGestureValue,
-    InvalidGestureScale,
     InvalidUtf8,
     InvalidPng,
 };

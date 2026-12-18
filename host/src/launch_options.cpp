@@ -21,11 +21,6 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
       {QStringLiteral("u"), QStringLiteral("uri")},
       QStringLiteral("Libvirt connection URI"), QStringLiteral("uri"),
       QStringLiteral("qemu:///system"));
-  const QCommandLineOption syntheticTouchOption(
-      QStringLiteral("enable-synthetic-touch"),
-      QStringLiteral(
-          "Enable legacy touchscreen gesture injection (experimental)"));
-  parser.addOption(syntheticTouchOption);
   const QCommandLineOption ptpRelayOption(
       QStringLiteral("ptp-relay"),
       QStringLiteral("Enable the experimental native PTP relay"));
@@ -79,7 +74,6 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
       {mouseOption, "mouse", Touchpad::Mouse},
       {nativePtpOption, "native", Touchpad::Native},
       {ptpRelayOption, "relay", Touchpad::Relay},
-      {syntheticTouchOption, "synthetic", Touchpad::Synthetic},
   };
   const auto saved = settings.value("viewer/touchpad", "mouse").toString();
   const Backend *cli = nullptr;
@@ -87,8 +81,7 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   for (const auto &backend : backends) {
     if (parser.isSet(backend.option)) {
       if (cli) {
-        throw std::invalid_argument("Choose one of --mouse, --ptp-native, "
-                                    "--ptp-relay or --enable-synthetic-touch");
+        throw std::invalid_argument("Choose one of --mouse, --ptp-native or --ptp-relay");
       }
       cli = &backend;
     }
@@ -99,7 +92,7 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   const auto *selected = cli ? cli : configured;
   if (!selected) {
     throw std::invalid_argument(
-        "viewer/touchpad must be mouse, native, relay or synthetic");
+        "viewer/touchpad must be mouse, native or relay");
   }
   result.touchpad = selected->type;
 

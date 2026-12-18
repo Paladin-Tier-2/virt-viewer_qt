@@ -2,9 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
-#include <cmath>
-
 #include <type_traits>
 #include <utility>
 
@@ -13,7 +10,6 @@ namespace {
 
 constexpr std::array<std::uint8_t, 4> Magic{'V', 'Q', 'T', '1'};
 constexpr std::uint8_t Version = 1;
-constexpr std::uint8_t TouchGestureType = 1;
 constexpr std::uint8_t ClipboardTextType = 2;
 constexpr std::uint8_t ClipboardImageType = 3;
 constexpr std::array<std::uint8_t, 8> PngSignature{
@@ -53,11 +49,6 @@ std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset)
         value |= static_cast<std::uint32_t>(bytes[offset + index]) << (index * 8U);
     }
     return value;
-}
-
-bool validPhase(std::uint8_t phase)
-{
-    return phase <= static_cast<std::uint8_t>(GesturePhase::Cancel);
 }
 
 bool validUtf8(std::span<const std::uint8_t> bytes)
@@ -120,28 +111,7 @@ PayloadResult encodePayload(const Message& message)
 {
     return std::visit([](const auto& payload) -> PayloadResult {
         using T = std::decay_t<decltype(payload)>;
-        if constexpr (std::is_same_v<T, TouchGesture>) {
-            const auto phase = static_cast<std::uint8_t>(payload.phase);
-            if (!validPhase(phase)) {
-                return FrameError::InvalidGesturePhase;
-            }
-            if (!std::isfinite(payload.dxPx) || !std::isfinite(payload.dyPx)
-                || !std::isfinite(payload.scale)) {
-                return FrameError::NonFiniteGestureValue;
-            }
-            if (payload.scale <= 0.0F) {
-                return FrameError::InvalidGestureScale;
-            }
-
-            Bytes bytes;
-            bytes.reserve(TouchPayloadSize);
-            bytes.push_back(phase);
-            bytes.insert(bytes.end(), 3, 0);
-            appendU32(bytes, std::bit_cast<std::uint32_t>(payload.dxPx));
-            appendU32(bytes, std::bit_cast<std::uint32_t>(payload.dyPx));
-            appendU32(bytes, std::bit_cast<std::uint32_t>(payload.scale));
-            return EncodedPayload{TouchGestureType, std::move(bytes)};
-        } else if constexpr (std::is_same_v<T, ClipboardTextUtf8>) {
+        if constexpr (std::is_same_v<T, ClipboardTextUtf8>) {
             if (payload.text.size() > MaxTextBytes) {
                 return FrameError::PayloadTooLarge;
             }
@@ -205,12 +175,6 @@ DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
 
     std::size_t maximumPayload = 0;
     switch (type) {
-    case TouchGestureType:
-        if (payloadSize != TouchPayloadSize) {
-            return FrameError::InvalidPayloadLength;
-        }
-        maximumPayload = TouchPayloadSize;
-        break;
     case ClipboardTextType:
         maximumPayload = MaxTextBytes;
         break;
@@ -229,27 +193,6 @@ DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
         return FrameError::NeedMoreData;
     }
     const auto payload = bytes.subspan(HeaderSize, payloadSize);
-
-    if (type == TouchGestureType) {
-        const std::uint8_t phase = payload[0];
-        if (!validPhase(phase)) {
-            return FrameError::InvalidGesturePhase;
-        }
-        if (payload[1] != 0 || payload[2] != 0 || payload[3] != 0) {
-            return FrameError::NonZeroPadding;
-        }
-        const float dxPx = std::bit_cast<float>(readU32(payload, 4));
-        const float dyPx = std::bit_cast<float>(readU32(payload, 8));
-        const float scale = std::bit_cast<float>(readU32(payload, 12));
-        if (!std::isfinite(dxPx) || !std::isfinite(dyPx) || !std::isfinite(scale)) {
-            return FrameError::NonFiniteGestureValue;
-        }
-        if (scale <= 0.0F) {
-            return FrameError::InvalidGestureScale;
-        }
-        return DecodedFrame{
-            TouchGesture{static_cast<GesturePhase>(phase), dxPx, dyPx, scale}, frameSize};
-    }
 
     if (type == ClipboardTextType) {
         if (!validUtf8(payload)) {

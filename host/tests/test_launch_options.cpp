@@ -50,11 +50,12 @@ int main(int argc, char **argv) {
   CHECK(cli.invertScroll && cli.logGestures);
   CHECK(cli.ptpConfig == "custom.ini");
   CHECK(parse({"--mouse"}).touchpad == Touchpad::Mouse);
-  CHECK(parse({"--enable-synthetic-touch"}).touchpad == Touchpad::Synthetic);
   CHECK(invalid({"--ptp-native", "--ptp-relay"}));
   CHECK(invalid({"--domain", ""}));
   CHECK(invalid({"--uri", " "}));
 
+  save("[viewer]\ntouchpad=synthetic\n");
+  CHECK(invalid({}));
   save("[viewer]\ntouchpad=typo\n");
   CHECK(invalid({}));
   CHECK(parse({"--ptp-native"}).touchpad == Touchpad::Native);

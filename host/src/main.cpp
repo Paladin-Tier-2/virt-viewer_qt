@@ -163,9 +163,6 @@ int main(int argc, char *argv[]) {
       session.client->startListening(display->listenerCallbacks());
       display->setPtpRelay(session.ptpRelay.get());
       display->setQemuClient(session.client.get());
-      display->setBridgeClient(bridge.get());
-      display->setSyntheticTouchEnabled(options.touchpad ==
-                                        vqt::Touchpad::Synthetic);
       window.show();
       std::clog << "Viewer ready at " << startup.elapsed() << " ms\n";
     } catch (const std::exception &error) {
@@ -187,7 +184,6 @@ int main(int argc, char *argv[]) {
   stop.request_stop();
   worker->wait();
   display->setQemuClient(nullptr);
-  display->setBridgeClient(nullptr);
   if (session.ptpRelay) {
     session.ptpRelay->cancel();
     display->setPtpRelay(nullptr);

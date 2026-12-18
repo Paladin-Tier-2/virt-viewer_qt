@@ -17,7 +17,7 @@ and both pad limits). Set `VQT_PTP_PAN_GAIN=0.12` before the viewer command to
 try calmer scrolling. Default is 0.16 mm/px; the range is 0.02–0.5 mm/px.
 This changes both pan axes but leaves pinch radius and translation gain unchanged.
 Restart the relay and viewer together when changing geometry. The standard mouse
-backend remains the default; `--ptp-relay` and `--enable-synthetic-touch` are
+backend remains the default; `--mouse`, `--ptp-native` and `--ptp-relay` are
 mutually exclusive. Ordinary mouse events, rendering, and clipboard are unchanged.
 
 The relay uses a user-private Unix stream socket, bounded queues, paced HID
