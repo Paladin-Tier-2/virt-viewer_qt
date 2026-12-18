@@ -45,3 +45,24 @@ are experimental. Device settings stay in `touchpad.ini` alongside
 For a single launch, `--domain`, `--uri`, and one of `--mouse`, `--ptp-native`,
 `--ptp-relay` or `--enable-synthetic-touch` override the saved values. Close
 the current viewer before switching input modes. See `--help` for PTP options.
+
+
+## QEMU requirements
+
+The viewer works with standard QEMU builds that support the D-Bus display interface.
+
+For native Precision Touchpad input, build QEMU with [qemu-usb-ptp](https://github.com/Paladin-Tier-2/qemu-usb-ptp/tree/32167982282e90376792a38e41960d3e99846d9a) - The project contains the USB device implementation, installation instructions and libvirt configuration tools.
+
+### Optional display refresh patch
+
+QEMU's D-Bus display listener uses a default refresh interval of 30 ms. Reducing this interval to 8 ms allows more frequent display updates.
+
+In `ui/dbus-listener.c`, locate the call to `qemu_console_register_listener()` and add:
+
+```c
+qemu_console_listener_set_refresh(&ddl->dcl, 8);
+```
+
+Rebuild QEMU after applying the change.
+
+This modification reduces the nominal refresh interval from 30 ms to 8 ms.
