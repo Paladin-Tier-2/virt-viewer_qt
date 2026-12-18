@@ -70,7 +70,7 @@ int main(int argc, char *argv[]) {
 
   try {
     const std::string domainName = parser.value(domainOption).toStdString();
-    const int graphicsFd = vqt::openLibvirtGraphicsFd(
+    auto graphicsFd = vqt::openLibvirtGraphicsFd(
         parser.value(uriOption).toStdString(), domainName);
     std::clog << "Acquired libvirt graphics FD for " << domainName << '\n';
     std::unique_ptr<vqt::PtpRelay> ptpRelay;
@@ -83,7 +83,7 @@ int main(int argc, char *argv[]) {
     display->setPtpRelay(ptpRelay.get());
     vqt::BridgeClient bridge;
     auto client = std::make_unique<vqt::QemuDbusClient>(
-        graphicsFd, display->listenerCallbacks());
+        graphicsFd.release(), display->listenerCallbacks());
     display->setQemuClient(client.get());
     display->setBridgeClient(&bridge);
     display->setSyntheticTouchEnabled(parser.isSet(syntheticTouchOption));

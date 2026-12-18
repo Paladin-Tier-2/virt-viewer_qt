@@ -1,112 +1,125 @@
 #include "libvirt_fd.hpp"
-#include "unique_fd.hpp"
 
 #include <dlfcn.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <memory>
 #include <stdexcept>
-#include <string>
+#include <system_error>
+#include <thread>
 
 namespace vqt {
 namespace {
 
-using VirConnectOpen = void *(*)(const char *);
-using VirDomainLookupByName = void *(*)(void *, const char *);
-using VirDomainOpenGraphics = int (*)(void *, unsigned int, int, unsigned int);
-using VirDomainFree = int (*)(void *);
-using VirConnectClose = int (*)(void *);
-
+// Stable virDomainState values from the dynamically loaded libvirt ABI.
+enum DomainState { Running = 1, Blocked = 2, Paused = 3, ShutOff = 5 };
 constexpr unsigned int GraphicsSkipAuthentication = 1U;
 
 class Library {
-public:
-  Library() : handle_(dlopen("libvirt.so.0", RTLD_LAZY | RTLD_LOCAL)) {
-    if (handle_ == nullptr) {
-      throw std::runtime_error(std::string("dlopen(libvirt.so.0) failed: ") +
+  struct Close {
+    void operator()(void *handle) const { dlclose(handle); }
+  };
+  std::unique_ptr<void, Close> handle_{
+      dlopen("libvirt.so.0", RTLD_LAZY | RTLD_LOCAL)};
+
+  template <typename Function> Function load(const char *name) {
+    if (!handle_) {
+      throw std::runtime_error(std::string("Loading libvirt.so.0: ") +
                                dlerror());
     }
-    try {
-      connectOpen_ = load<VirConnectOpen>("virConnectOpen");
-      domainLookupByName_ =
-          load<VirDomainLookupByName>("virDomainLookupByName");
-      domainOpenGraphics_ =
-          load<VirDomainOpenGraphics>("virDomainOpenGraphics");
-      domainFree_ = load<VirDomainFree>("virDomainFree");
-      connectClose_ = load<VirConnectClose>("virConnectClose");
-    } catch (...) {
-      dlclose(handle_);
-      handle_ = nullptr;
-      throw;
-    }
-  }
-
-  ~Library() {
-    if (handle_ != nullptr) {
-      dlclose(handle_);
-    }
-  }
-
-  int openGraphicsFd(const std::string &uri, const std::string &domainName) {
-    void *connection = connectOpen_(uri.c_str());
-    if (connection == nullptr) {
-      throw std::runtime_error("virConnectOpen failed for " + uri);
-    }
-
-    void *domain = domainLookupByName_(connection, domainName.c_str());
-    if (domain == nullptr) {
-      connectClose_(connection);
-      throw std::runtime_error("virDomainLookupByName failed for " +
-                               domainName);
-    }
-
-    int sockets[2] = {-1, -1};
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-      domainFree_(domain);
-      connectClose_(connection);
-      throw std::runtime_error("socketpair(AF_UNIX) for QEMU display failed");
-    }
-
-    UniqueFd viewerFd(sockets[0]);
-    UniqueFd qemuFd(sockets[1]);
-    const int result = domainOpenGraphics_(domain, 0, qemuFd.get(),
-                                           GraphicsSkipAuthentication);
-    domainFree_(domain);
-    connectClose_(connection);
-    if (result < 0) {
-      throw std::runtime_error("virDomainOpenGraphics failed; confirm the "
-                               "domain is running with a D-Bus display");
-    }
-    qemuFd.reset();
-    return viewerFd.release();
-  }
-
-private:
-  template <typename Function> Function load(const char *name) {
     dlerror();
-    void *symbol = dlsym(handle_, name);
-    const char *error = dlerror();
-    if (error != nullptr) {
-      throw std::runtime_error(std::string("dlsym(") + name +
-                               ") failed: " + error);
+    auto function = reinterpret_cast<Function>(dlsym(handle_.get(), name));
+    if (const char *error = dlerror()) {
+      throw std::runtime_error(error);
     }
-    return reinterpret_cast<Function>(symbol);
+    return function;
   }
 
-  void *handle_ = nullptr;
-  VirConnectOpen connectOpen_ = nullptr;
-  VirDomainLookupByName domainLookupByName_ = nullptr;
-  VirDomainOpenGraphics domainOpenGraphics_ = nullptr;
-  VirDomainFree domainFree_ = nullptr;
-  VirConnectClose connectClose_ = nullptr;
+public:
+  using Release = int (*)(void *);
+  void *(*connect)(const char *) = load<decltype(connect)>("virConnectOpen");
+  Release close = load<Release>("virConnectClose");
+  void *(*lookup)(void *, const char *) =
+      load<decltype(lookup)>("virDomainLookupByName");
+  Release freeDomain = load<Release>("virDomainFree");
+  int (*state)(void *, int *, int *,
+               unsigned) = load<decltype(state)>("virDomainGetState");
+  int (*start)(void *) = load<decltype(start)>("virDomainCreate");
+  int (*resume)(void *) = load<decltype(resume)>("virDomainResume");
+  int (*graphics)(void *, unsigned, int,
+                  unsigned) = load<decltype(graphics)>("virDomainOpenGraphics");
+  const char *(*error)() = load<decltype(error)>("virGetLastErrorMessage");
 };
 
 } // namespace
 
-int openLibvirtGraphicsFd(const std::string &uri,
-                          const std::string &domainName) {
-  Library libvirt;
-  return libvirt.openGraphicsFd(uri, domainName);
+UniqueFd openLibvirtGraphicsFd(const std::string &uri,
+                               const std::string &domainName) {
+  using namespace std::chrono_literals;
+  static const Library lib;
+  using Handle = std::unique_ptr<void, Library::Release>;
+  Handle connection(lib.connect(uri.c_str()), lib.close);
+  if (!connection) {
+    throw std::runtime_error(std::string("Opening libvirt connection: ") +
+                             lib.error());
+  }
+  Handle domain(lib.lookup(connection.get(), domainName.c_str()),
+                lib.freeDomain);
+  if (!domain) {
+    throw std::runtime_error("Looking up " + domainName + ": " + lib.error());
+  }
+
+  int state = 0;
+  if (lib.state(domain.get(), &state, nullptr, 0) < 0) {
+    throw std::runtime_error("Reading state of " + domainName + ": " +
+                             lib.error());
+  }
+  switch (state) {
+  case Running:
+  case Blocked:
+    break;
+  case ShutOff:
+    if (lib.start(domain.get()) < 0) {
+      throw std::runtime_error("Starting " + domainName + ": " + lib.error());
+    }
+    break;
+  case Paused:
+    if (lib.resume(domain.get()) < 0) {
+      throw std::runtime_error("Resuming " + domainName + ": " + lib.error());
+    }
+    break;
+  default:
+    throw std::runtime_error(domainName +
+                             " cannot be opened in libvirt state " +
+                             std::to_string(state));
+  }
+
+  // Only a state transition can require waiting for a newly available display.
+  const bool transitioned = state == ShutOff || state == Paused;
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  auto delay = 50ms;
+  for (;;) {
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+      throw std::system_error(errno, std::generic_category(),
+                              "QEMU display socketpair");
+    }
+    UniqueFd viewerFd(sockets[0]);
+    UniqueFd qemuFd(sockets[1]);
+    if (lib.graphics(domain.get(), 0, qemuFd.get(),
+                     GraphicsSkipAuthentication) >= 0) {
+      return viewerFd;
+    }
+    if (!transitioned || std::chrono::steady_clock::now() + delay > deadline) {
+      throw std::runtime_error("Opening D-Bus display for " + domainName +
+                               ": " + lib.error());
+    }
+    std::this_thread::sleep_for(delay);
+    delay = std::min(delay * 2, 500ms);
+  }
 }
 
 } // namespace vqt
