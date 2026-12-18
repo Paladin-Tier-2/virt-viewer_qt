@@ -3,6 +3,7 @@
 #include <QCommandLineParser>
 #include <QFileInfo>
 #include <QSettings>
+#include <cmath>
 #include <stdexcept>
 
 namespace vqt {
@@ -42,6 +43,11 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   const QCommandLineOption mouseOption(
       QStringLiteral("mouse"), QStringLiteral("Use standard mouse input"));
   parser.addOption(mouseOption);
+  const QCommandLineOption mouseScrollGainOption(
+      QStringLiteral("mouse-scroll-gain"),
+      QStringLiteral("Mouse wheel sensitivity (0.1 to 10)"),
+      QStringLiteral("gain"), QStringLiteral("1.0"));
+  parser.addOption(mouseScrollGainOption);
   parser.process(arguments);
 
   const QFileInfo file(path);
@@ -60,6 +66,13 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
   result.ptpConfig = parser.value(ptpConfigOption);
   result.invertScroll = parser.isSet(invertPtpScrollOption);
   result.logGestures = parser.isSet(logPtpOption);
+  bool validGain = false;
+  result.mouseScrollGain =
+      value(mouseScrollGainOption, "mouse/scroll_gain").toDouble(&validGain);
+  if (!validGain || !std::isfinite(result.mouseScrollGain) ||
+      result.mouseScrollGain < 0.1 || result.mouseScrollGain > 10.0) {
+    throw std::invalid_argument("mouse/scroll_gain must be between 0.1 and 10");
+  }
 
   struct Backend {
     const QCommandLineOption &option;

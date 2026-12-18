@@ -13,6 +13,7 @@ struct LaunchOptions {
   bool invertScroll = false;
   bool logGestures = false;
   QString ptpConfig;
+  double mouseScrollGain = 1.0;
 };
 
 LaunchOptions launchOptions(const QStringList &arguments, const QString &path);

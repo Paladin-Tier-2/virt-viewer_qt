@@ -375,15 +375,13 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
     event->accept();
     return;
   }
-  if (delta.y() > 0) {
-    sendWheelButton(3);
-  } else if (delta.y() < 0) {
-    sendWheelButton(4);
+  const int vertical = mouseWheelY_.consume(delta.y(), mouseScrollGain_);
+  const int horizontal = mouseWheelX_.consume(delta.x(), mouseScrollGain_);
+  for (int y = vertical; y != 0; y += y > 0 ? -1 : 1) {
+    sendWheelButton(y > 0 ? 3 : 4);
   }
-  if (delta.x() < 0) {
-    sendWheelButton(7);
-  } else if (delta.x() > 0) {
-    sendWheelButton(8);
+  for (int x = horizontal; x != 0; x += x > 0 ? -1 : 1) {
+    sendWheelButton(x < 0 ? 7 : 8);
   }
   event->accept();
 }
