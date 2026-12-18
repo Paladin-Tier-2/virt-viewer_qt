@@ -1,6 +1,14 @@
+
 # virt-viewer-qt
 
 A native Qt 6 viewer for QEMU/KVM virtual machines using the D-Bus display interface, with DMA-BUF rendering, native Precision Touchpad support, and bidirectional clipboard synchronization.
+
+
+
+<p align="center">
+  <img width="800" alt="virt-viewer-qt"
+       src="https://github.com/user-attachments/assets/3aec06b9-9e06-42fe-bb62-2d7b98051593" />
+</p>
 
 ## Build and install
 
