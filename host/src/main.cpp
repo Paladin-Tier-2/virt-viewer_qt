@@ -1,5 +1,6 @@
 #include "bridge_client.hpp"
 #include "display_widget.hpp"
+#include "launch_options.hpp"
 #include "libvirt_fd.hpp"
 #include "main_window.hpp"
 #include "ptp_relay.hpp"
@@ -7,11 +8,10 @@
 #include "viewer_instance.hpp"
 
 #include <QApplication>
-#include <QCommandLineOption>
-#include <QCommandLineParser>
 #include <QElapsedTimer>
 #include <QLocalSocket>
 #include <QMessageBox>
+#include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
@@ -19,7 +19,7 @@
 #include <exception>
 #include <iostream>
 #include <memory>
-#include <string>
+#include <stdexcept>
 
 int main(int argc, char *argv[]) {
   QElapsedTimer startup;
@@ -34,59 +34,8 @@ int main(int argc, char *argv[]) {
   QCoreApplication::setApplicationName(QStringLiteral("virt-viewer-qt"));
   QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
 
-  QCommandLineParser parser;
-  parser.setApplicationDescription(
-      QStringLiteral("Native Qt display for a QEMU D-Bus console"));
-  parser.addHelpOption();
-  parser.addVersionOption();
-  const QCommandLineOption domainOption(
-      {QStringLiteral("d"), QStringLiteral("domain")},
-      QStringLiteral("Libvirt domain name"), QStringLiteral("name"),
-      QStringLiteral("win10"));
-  const QCommandLineOption uriOption(
-      {QStringLiteral("u"), QStringLiteral("uri")},
-      QStringLiteral("Libvirt connection URI"), QStringLiteral("uri"),
-      QStringLiteral("qemu:///system"));
-  const QCommandLineOption syntheticTouchOption(
-      QStringLiteral("enable-synthetic-touch"),
-      QStringLiteral(
-          "Enable legacy touchscreen gesture injection (experimental)"));
-  parser.addOption(syntheticTouchOption);
-  const QCommandLineOption ptpRelayOption(
-      QStringLiteral("ptp-relay"),
-      QStringLiteral("Enable the experimental native PTP relay"));
-  const QCommandLineOption invertPtpScrollOption(
-      QStringLiteral("invert-ptp-scroll"),
-      QStringLiteral("Reverse experimental PTP scroll direction"));
-  const QCommandLineOption logPtpOption(
-      QStringLiteral("log-ptp-gestures"),
-      QStringLiteral("Log experimental PTP input events"));
-  const QCommandLineOption nativePtpOption(
-      QStringLiteral("ptp-native"),
-      QStringLiteral("Connect to native QEMU usb-ptp"));
-  const QCommandLineOption ptpConfigOption(
-      QStringLiteral("ptp-config"), QStringLiteral("PTP settings INI file"),
-      QStringLiteral("path"));
-  parser.addOption(nativePtpOption);
-  parser.addOption(ptpConfigOption);
-  parser.addOption(ptpRelayOption);
-  parser.addOption(invertPtpScrollOption);
-  parser.addOption(logPtpOption);
-  parser.addOption(domainOption);
-  parser.addOption(uriOption);
-  parser.process(app);
-  const int inputBackends = int(parser.isSet(ptpRelayOption)) +
-                            int(parser.isSet(nativePtpOption)) +
-                            int(parser.isSet(syntheticTouchOption));
-  if (inputBackends > 1) {
-    std::cerr << "Choose one of --ptp-native, --ptp-relay or "
-                 "--enable-synthetic-touch\n";
-    return 2;
-  }
-
-  const QString domain = parser.value(domainOption);
-  const QString uri = parser.value(uriOption);
-  const auto title = domain + QStringLiteral(" — virt-viewer-qt");
+  app.setDesktopFileName(QStringLiteral("virt-viewer-qt"));
+  QString title = app.applicationName();
   auto reportError = [&](const std::exception &error) {
     std::cerr << "virt-viewer-qt: " << error.what() << '\n';
     if (app.platformName() != "offscreen" && app.platformName() != "minimal") {
@@ -96,6 +45,19 @@ int main(int argc, char *argv[]) {
       box.exec();
     }
   };
+  vqt::LaunchOptions options;
+  try {
+    options = vqt::launchOptions(
+        app.arguments(),
+        QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+            QStringLiteral("/virt-viewer-qt/viewer.ini"));
+  } catch (const std::invalid_argument &error) {
+    reportError(error);
+    return 2;
+  }
+  const auto &domain = options.domain;
+  const auto &uri = options.uri;
+  title = domain + QStringLiteral(" — virt-viewer-qt");
   QLocalServer instance;
   try {
     if (!vqt::claimViewer(instance, uri, domain)) {
@@ -161,17 +123,19 @@ int main(int argc, char *argv[]) {
       if (failure) {
         std::rethrow_exception(failure);
       }
-      if (parser.isSet(ptpRelayOption) || parser.isSet(nativePtpOption)) {
+      if (options.touchpad == vqt::Touchpad::Relay ||
+          options.touchpad == vqt::Touchpad::Native) {
         ptpRelay = std::make_unique<vqt::PtpRelay>(
-            parser.isSet(invertPtpScrollOption), parser.isSet(logPtpOption),
-            parser.isSet(nativePtpOption), parser.value(ptpConfigOption));
+            options.invertScroll, options.logGestures,
+            options.touchpad == vqt::Touchpad::Native, options.ptpConfig);
       }
       bridge = std::make_unique<vqt::BridgeClient>();
       client->startListening(display->listenerCallbacks());
       display->setPtpRelay(ptpRelay.get());
       display->setQemuClient(client.get());
       display->setBridgeClient(bridge.get());
-      display->setSyntheticTouchEnabled(parser.isSet(syntheticTouchOption));
+      display->setSyntheticTouchEnabled(options.touchpad ==
+                                        vqt::Touchpad::Synthetic);
       window.show();
       std::clog << "Viewer ready at " << startup.elapsed() << " ms\n";
     } catch (const std::exception &error) {
