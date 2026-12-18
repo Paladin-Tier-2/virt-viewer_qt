@@ -32,7 +32,8 @@ struct QemuDisplayCallbacks {
 
 class QemuDbusClient {
 public:
-  QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks);
+  QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel);
+  void startListening(QemuDisplayCallbacks callbacks);
   ~QemuDbusClient();
 
   QemuDbusClient(const QemuDbusClient &) = delete;

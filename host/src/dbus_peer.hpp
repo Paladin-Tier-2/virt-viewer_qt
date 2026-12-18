@@ -5,6 +5,7 @@
 namespace vqt {
 
 GDBusConnection *newQemuListenerPeerClient(GIOStream *stream,
-                                          GError **error);
+                                          GError **error,
+                                          GCancellable *cancel = nullptr);
 
 }

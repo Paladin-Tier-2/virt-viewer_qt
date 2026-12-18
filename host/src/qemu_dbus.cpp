@@ -147,14 +147,13 @@ void returnInvalidArguments(GDBusMethodInvocation *invocation,
 
 } // namespace
 
-QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
-    : callbacks_(std::move(callbacks)) {
+QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
   try {
-    GSocketConnection *mainStream = socketConnectionFromFd(graphicsFd);
+    GSocketConnection *mainStream = socketConnectionFromFd(graphicsFd.release());
     GError *error = nullptr;
     mainConnection_ = g_dbus_connection_new_sync(
         G_IO_STREAM(mainStream), nullptr,
-        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT, nullptr, nullptr,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT, nullptr, cancel,
         &error);
     g_object_unref(mainStream);
     if (mainConnection_ == nullptr) {
@@ -251,37 +250,43 @@ QemuDbusClient::QemuDbusClient(int graphicsFd, QemuDisplayCallbacks callbacks)
 
     GSocketConnection *listenerStream = socketConnectionFromFd(sockets[0]);
     listenerConnection_ = newQemuListenerPeerClient(
-        G_IO_STREAM(listenerStream), &error);
+        G_IO_STREAM(listenerStream), &error, cancel);
     g_object_unref(listenerStream);
     if (listenerConnection_ == nullptr) {
       throwGError("Opening QEMU listener D-Bus connection", error);
     }
     g_dbus_connection_set_exit_on_close(listenerConnection_, FALSE);
-
-    listenerNode_ = g_dbus_node_info_new_for_xml(ListenerXml, &error);
-    if (listenerNode_ == nullptr) {
-      throwGError("Parsing listener D-Bus interface", error);
-    }
-    GDBusInterfaceInfo *listenerInterface =
-        g_dbus_node_info_lookup_interface(listenerNode_, ListenerInterface);
-    static const GDBusInterfaceVTable listenerVTable{
-        &QemuDbusClient::handleMethodCall,
-        nullptr,
-        nullptr,
-        {nullptr},
-    };
-    listenerRegistration_ = g_dbus_connection_register_object(
-        listenerConnection_, ListenerPath, listenerInterface, &listenerVTable,
-        this, nullptr, &error);
-    if (listenerRegistration_ == 0) {
-      throwGError("Registering listener D-Bus object", error);
-    }
-    g_dbus_connection_start_message_processing(listenerConnection_);
-    g_message("Registered QEMU display listener on %s", ListenerPath);
   } catch (...) {
     release();
     throw;
   }
+}
+
+// GIO dispatches registered object callbacks on the registering thread's
+// main context. Keep processing delayed until the GUI owns the listener.
+void QemuDbusClient::startListening(QemuDisplayCallbacks callbacks) {
+  callbacks_ = std::move(callbacks);
+  GError *error = nullptr;
+  listenerNode_ = g_dbus_node_info_new_for_xml(ListenerXml, &error);
+  if (listenerNode_ == nullptr) {
+    throwGError("Parsing listener D-Bus interface", error);
+  }
+  GDBusInterfaceInfo *listenerInterface =
+      g_dbus_node_info_lookup_interface(listenerNode_, ListenerInterface);
+  static const GDBusInterfaceVTable listenerVTable{
+      &QemuDbusClient::handleMethodCall,
+      nullptr,
+      nullptr,
+      {nullptr},
+  };
+  listenerRegistration_ = g_dbus_connection_register_object(
+      listenerConnection_, ListenerPath, listenerInterface, &listenerVTable,
+      this, nullptr, &error);
+  if (listenerRegistration_ == 0) {
+    throwGError("Registering listener D-Bus object", error);
+  }
+  g_dbus_connection_start_message_processing(listenerConnection_);
+  g_message("Registered QEMU display listener on %s", ListenerPath);
 }
 
 QemuDbusClient::~QemuDbusClient() {
