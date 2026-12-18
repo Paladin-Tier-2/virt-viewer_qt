@@ -6,7 +6,6 @@
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
 #include <poll.h>
-#include <algorithm>
 #include <cerrno>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -307,27 +306,72 @@ QemuDbusClient::~QemuDbusClient() {
   release();
 }
 
-void QemuDbusClient::completeRead(int fd, bool success) {
-  auto it = std::find_if(reads_.begin(), reads_.end(),
-                         [fd](const auto &read) { return read.fence.get() == fd; });
-  if (success) {
-    g_dbus_method_invocation_return_value(it->reply, nullptr);
-  } else {
-    g_dbus_method_invocation_return_error_literal(
-        it->reply, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "DMA-BUF GPU fence failed");
+void QemuDbusClient::replyAll(const Replies &replies, const char *error) {
+  for (auto *reply : replies) {
+    if (error) {
+      g_dbus_method_invocation_return_error_literal(reply, G_DBUS_ERROR,
+                                                    G_DBUS_ERROR_FAILED, error);
+    } else {
+      g_dbus_method_invocation_return_value(reply, nullptr);
+    }
   }
-  reads_.erase(it);
+}
+
+void QemuDbusClient::captureUpdates() {
+  if (captureSource_) {
+    g_source_remove(captureSource_);
+    captureSource_ = 0;
+  }
+  pendingReplies_.swap(queuedUpdates_);
+  try {
+    pendingFence_ = callbacks_.updateDmaBuf();
+    if (!pendingFence_) {
+      completeRead(true);
+      return;
+    }
+    fenceSource_ = g_unix_fd_add(
+        pendingFence_.get(), G_IO_IN,
+        [](int, GIOCondition events, gpointer data) -> gboolean {
+          auto *self = static_cast<QemuDbusClient *>(data);
+          self->completeRead(events == G_IO_IN);
+          if (!self->queuedUpdates_.empty()) {
+            self->captureUpdates();
+          }
+          return G_SOURCE_REMOVE;
+        },
+        this);
+  } catch (const std::exception &error) {
+    replyAll(pendingReplies_, error.what());
+    pendingReplies_.clear();
+  }
+}
+
+void QemuDbusClient::completeRead(bool success) {
+  fenceSource_ = 0;
+  pendingFence_.reset();
+  replyAll(pendingReplies_, success ? nullptr : "DMA-BUF GPU fence failed");
+  pendingReplies_.clear();
+}
+
+void QemuDbusClient::drainRead() noexcept {
+  if (!fenceSource_) {
+    return;
+  }
+  g_source_remove(fenceSource_);
+  pollfd pfd{pendingFence_.get(), POLLIN, 0};
+  while (poll(&pfd, 1, -1) < 0 && errno == EINTR) {
+  }
+  completeRead(pfd.revents == POLLIN);
 }
 
 void QemuDbusClient::release() noexcept {
-  // The event loop has stopped. Drain outstanding reads before disconnecting.
-  while (!reads_.empty()) {
-    auto &read = reads_.back();
-    g_source_remove(read.watch);
-    pollfd pfd{read.fence.get(), POLLIN, 0};
-    while (poll(&pfd, 1, -1) < 0 && errno == EINTR) {}
-    completeRead(pfd.fd, pfd.revents == POLLIN);
+  if (captureSource_) {
+    g_source_remove(captureSource_);
+    captureSource_ = 0;
   }
+  drainRead();
+  replyAll(queuedUpdates_, "Viewer closing");
+  queuedUpdates_.clear();
   if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
     g_dbus_connection_unregister_object(listenerConnection_,
                                         listenerRegistration_);
@@ -402,6 +446,12 @@ void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,
 void QemuDbusClient::dispatchMethod(const char *methodName,
                                     GVariant *parameters,
                                     GDBusMethodInvocation *invocation) {
+  // Never carry damage across a scanout replacement or a disable.
+  if (!queuedUpdates_.empty() && (g_str_has_prefix(methodName, "Scanout") ||
+                                  g_str_equal(methodName, "Disable"))) {
+    drainRead();
+    captureUpdates();
+  }
   if (g_str_equal(methodName, "Disable")) {
     if (++disableCalls_ == 1) {
       g_message("First QEMU listener Disable call");
@@ -515,6 +565,8 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
                              "Invalid DMA-BUF format, dimensions, or stride");
       return;
     }
+    scanoutWidth_ = width;
+    scanoutHeight_ = height;
     if (callbacks_.scanoutDmaBuf) {
       callbacks_.scanoutDmaBuf(std::move(fd), width, height, stride, fourcc,
                                modifier, y0Top);
@@ -530,20 +582,26 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
       g_message("First QEMU DMA-BUF Update: x=%d y=%d %dx%d", x, y, width,
                 height);
     }
-    if (callbacks_.updateDmaBuf) {
-      auto fence = callbacks_.updateDmaBuf();
-      if (fence) {
-        // GIO transfers the invocation to us. Delay its sole reply until
-        // the copy into private storage has completed.
-        auto watch = g_unix_fd_add(fence.get(), G_IO_IN,
-            [](int fd, GIOCondition events, gpointer data) -> gboolean {
-              static_cast<QemuDbusClient *>(data)->completeRead(fd, events == G_IO_IN);
-              return G_SOURCE_REMOVE;
-            }, this);
-        reads_.push_back({std::move(fence), invocation, watch});
-        return;
-      }
+    // QEMU may issue one call per damage rectangle in one refresh. Keep
+    // every invocation until a single full snapshot covers the queued calls.
+    queuedUpdates_.push_back(invocation);
+    if (!captureSource_ && !fenceSource_) {
+      // Partial rectangles can arrive in separate socket reads. Give them
+      // one millisecond to gather, without delaying a full-screen update.
+      const bool full = x == 0 && y == 0 && width > 0 && height > 0 &&
+                        guint32(width) == scanoutWidth_ &&
+                        guint32(height) == scanoutHeight_;
+      captureSource_ = g_timeout_add_full(
+          G_PRIORITY_DEFAULT, full ? 0 : 1,
+          [](gpointer data) -> gboolean {
+            auto *self = static_cast<QemuDbusClient *>(data);
+            self->captureSource_ = 0;
+            self->captureUpdates();
+            return G_SOURCE_REMOVE;
+          },
+          this, nullptr);
     }
+    return;
   } else if (g_str_equal(methodName, "MouseSet")) {
     ++mouseSetCalls_;
     gint32 x = 0;

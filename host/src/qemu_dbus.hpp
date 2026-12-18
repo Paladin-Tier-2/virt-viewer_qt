@@ -58,13 +58,18 @@ private:
                  GVariant *parameters);
   void release() noexcept;
 
-  struct PendingRead {
-    UniqueFd fence;
-    GDBusMethodInvocation *reply;
-    guint watch;
-  };
-  std::vector<PendingRead> reads_;
-  void completeRead(int fd, bool success);
+  using Replies = std::vector<GDBusMethodInvocation *>;
+  guint32 scanoutWidth_ = 0;
+  guint32 scanoutHeight_ = 0;
+  Replies queuedUpdates_;
+  guint captureSource_ = 0;
+  void captureUpdates();
+  static void replyAll(const Replies &replies, const char *error);
+  Replies pendingReplies_;
+  UniqueFd pendingFence_;
+  guint fenceSource_ = 0;
+  void completeRead(bool success);
+  void drainRead() noexcept;
   GDBusConnection *mainConnection_ = nullptr;
   GDBusConnection *listenerConnection_ = nullptr;
   GDBusNodeInfo *listenerNode_ = nullptr;
