@@ -1,0 +1,62 @@
+"""Summarize input clocks independently. Only compare distances across clocks."""
+from itertools import pairwise, takewhile
+from pathlib import Path
+from statistics import median
+import sys
+
+
+def describe(label, samples):
+    if not samples:
+        print(f"{label}: no samples")
+        return
+    gaps = [(b[0] - a[0]) / 1000 for a, b in pairwise(samples)]
+    total = sum(v for _, v in samples)
+    distance = sum(abs(v) for _, v in samples)
+    print(f"{label}: {len(samples)} reports, net {total}, travel {distance}", end="")
+    if gaps:
+        print(f", gaps median {median(gaps):.2f} ms, max {max(gaps):.2f} ms", end="")
+    print()
+
+
+def analyze(run, device=None, gain=1):
+    qt = (run / "qt.log").read_text().splitlines()
+    route = next(row.split()[1] for row in qt if row.startswith("route "))
+    events = [list(map(int, row.split()[1:5])) for row in qt if row.startswith("wheel ")]
+    guest = (run / "guest.log").read_text(errors="replace").splitlines()
+    received = [tuple(map(int, row.split()[1:])) for row in guest if row.startswith("EVENT ")]
+    print(f"Qt route {route}, {len(events)} samples")
+    if not events:
+        raise SystemExit("No Qt wheel events recorded")
+    for axis, idx, fine, coarse in [("vertical", 3, 11, 8), ("horizontal", 2, 12, 6)]:
+        raw = [(e[0], e[idx]) for e in events if e[idx]]
+        if not raw:
+            continue
+        describe(f"Qt {axis}", raw)
+        print("  Qt deltas", sorted({v for _, v in raw})[:20])
+        for code, unit in [(fine, 1), (coarse, 120)]:
+            samples = [(t, v * unit) for t, _, kind, c, v in received if kind == 2 and c == code]
+            if samples:
+                break
+        describe(f"Guest {axis} (evdev {code})", samples)
+        if device and idx == 3:
+            describe("  First positive segment", list(takewhile(lambda p: p[1] > 0, samples)))
+        if device and gain in (1, 2):
+            expected = sum(v for _, v in raw) * gain
+            if device == "tablet" and idx == 2:
+                expected = 0  # QEMU virtio-tablet does not advertise REL_HWHEEL.
+            if expected != sum(v for _, v in samples):
+                raise SystemExit(f"{axis} distance mismatch, expected {expected}")
+            if expected and device != "tablet" and code != fine:
+                raise SystemExit("Missing high-resolution reports")
+    if device in ("tablet", "wheel"):
+        tablet = next(int(row.split()[1]) for row in guest
+                      if row.startswith("DEVICE ") and "Virtio Tablet" in row)
+        pointer = [(kind, code, v) for _, dev, kind, code, v in received if dev == tablet]
+        if not (any(kind == 3 for kind, _, _ in pointer)
+                and (1, 272, 1) in pointer and (1, 272, 0) in pointer):
+            raise SystemExit("Missing absolute position or click on the tablet")
+
+
+if __name__ == "__main__":
+    for directory in sys.argv[1:]:
+        analyze(Path(directory))
