@@ -26,13 +26,18 @@ target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
 add_executable(virt-viewer-qt
     host/src/main.cpp
+    host/src/viewer_session.cpp
     host/src/launch_options.cpp
     host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
+    host/src/qemu_dbus_connection.cpp
+    host/src/qemu_dbus_input.cpp
     host/src/bridge_client.cpp
     host/src/ptp_input.cpp
     host/src/display_widget.cpp
+    host/src/display_render.cpp
+    host/src/display_input.cpp
     host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp
     host/src/fullscreen_texture_renderer.cpp

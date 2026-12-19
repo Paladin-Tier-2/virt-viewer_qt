@@ -38,7 +38,8 @@ endforeach()
 set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
 
 add_executable(test_qemu_dbus_lifecycle
-    host/tests/test_qemu_dbus_lifecycle.cpp host/src/qemu_dbus.cpp)
+    host/tests/test_qemu_dbus_lifecycle.cpp
+    host/src/qemu_dbus.cpp host/src/qemu_dbus_connection.cpp host/src/qemu_dbus_input.cpp)
 target_link_libraries(test_qemu_dbus_lifecycle PRIVATE vqt_core PkgConfig::GIO)
 add_test(NAME qemu_dbus_lifecycle COMMAND test_qemu_dbus_lifecycle)
 set_tests_properties(qemu_dbus_lifecycle PROPERTIES TIMEOUT 15)
@@ -60,8 +61,10 @@ add_test(NAME wheel_route COMMAND test_wheel_route)
 
 add_executable(wheel_probe EXCLUDE_FROM_ALL
     tools/wheel/probe.cpp
-    host/src/qemu_dbus.cpp host/src/ptp_input.cpp
-    host/src/display_widget.cpp host/src/frame_fence.cpp
+    host/src/qemu_dbus.cpp host/src/qemu_dbus_connection.cpp host/src/qemu_dbus_input.cpp
+    host/src/ptp_input.cpp
+    host/src/display_widget.cpp host/src/display_render.cpp host/src/display_input.cpp
+    host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp host/src/fullscreen_texture_renderer.cpp)
 target_compile_definitions(wheel_probe PRIVATE QT_NO_KEYWORDS)
 target_link_libraries(wheel_probe PRIVATE vqt_core Qt6::Widgets Qt6::OpenGLWidgets
