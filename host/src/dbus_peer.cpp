@@ -1,6 +1,19 @@
 #include "dbus_peer.hpp"
 
+#include <stdexcept>
+#include <string>
+
 namespace vqt {
+
+[[noreturn]] void throwGError(const char *operation, GError *error) {
+  const std::string message =
+      error == nullptr ? "unknown GIO error" : error->message;
+  if (error != nullptr) {
+    g_error_free(error);
+  }
+  throw std::runtime_error(std::string(operation) + ": " + message);
+}
+
 
 GDBusConnection *newQemuListenerPeerClient(GIOStream *stream,
                                           GError **error,

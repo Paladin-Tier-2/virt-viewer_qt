@@ -26,13 +26,18 @@ target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
 add_executable(virt-viewer-qt
     host/src/main.cpp
+    host/src/viewer_session.cpp
     host/src/launch_options.cpp
     host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
+    host/src/qemu_dbus_connection.cpp
+    host/src/qemu_dbus_input.cpp
     host/src/bridge_client.cpp
     host/src/ptp_input.cpp
     host/src/display_widget.cpp
+    host/src/display_render.cpp
+    host/src/display_input.cpp
     host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp
     host/src/fullscreen_texture_renderer.cpp
@@ -62,92 +67,9 @@ foreach(target IN ITEMS vqt_core virt-viewer-qt)
     endif()
 endforeach()
 
-include(GNUInstallDirs)
-install(TARGETS virt-viewer-qt RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-
-# Resolve the final prefix at install time, including cmake --install --prefix.
-# Launchers started by Plasma may have a different PATH from the user's shell.
-install(CODE "
-    get_filename_component(viewer_bindir \"${CMAKE_INSTALL_BINDIR}\"
-        ABSOLUTE BASE_DIR \"\${CMAKE_INSTALL_PREFIX}\")
-    string(REPLACE \"%\" \"%%\" viewer_bindir \"\${viewer_bindir}\")
-    configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/config/virt-viewer-qt.desktop.in\"
-                   \"${CMAKE_CURRENT_BINARY_DIR}/virt-viewer-qt.desktop\" @ONLY)
-")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/virt-viewer-qt.desktop"
-        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
-install(FILES config/viewer.ini config/touchpad.ini
-        DESTINATION "${CMAKE_INSTALL_DATADIR}/virt-viewer-qt/examples")
+include(cmake/Install.cmake)
 
 include(CTest)
-
 if(BUILD_TESTING)
-    add_executable(test_launch_options host/tests/test_launch_options.cpp host/src/launch_options.cpp)
-    target_include_directories(test_launch_options PRIVATE host/src)
-    target_link_libraries(test_launch_options PRIVATE Qt6::Core)
-    add_test(NAME launch_options COMMAND test_launch_options)
-
-    add_library(mock_libvirt SHARED host/tests/mock_libvirt.cpp)
-    set_target_properties(mock_libvirt PROPERTIES OUTPUT_NAME virt SOVERSION 0
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
-    add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/libvirt_fd.cpp)
-    target_include_directories(test_libvirt_fd PRIVATE host/src)
-    target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt ${CMAKE_DL_LIBS})
-    add_test(NAME libvirt_fd COMMAND test_libvirt_fd)
-    set_tests_properties(libvirt_fd PROPERTIES TIMEOUT 10)
-
-    add_executable(test_viewer_instance host/tests/test_viewer_instance.cpp host/src/viewer_instance.cpp)
-    target_include_directories(test_viewer_instance PRIVATE host/src)
-    target_link_libraries(test_viewer_instance PRIVATE Qt6::Network)
-    add_dependencies(test_viewer_instance virt-viewer-qt mock_libvirt)
-    add_test(NAME viewer_instance COMMAND test_viewer_instance
-        $<TARGET_FILE:virt-viewer-qt> $<TARGET_FILE_DIR:mock_libvirt>)
-    set_tests_properties(viewer_instance PROPERTIES TIMEOUT 30)
-
-    foreach(test_name IN ITEMS wire keymap scanout dbus_peer qemu_protocol ptp_wire ptp_model mouse_wheel)
-        add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
-        target_link_libraries(test_${test_name} PRIVATE vqt_core)
-        if(test_name STREQUAL "scanout")
-            target_link_libraries(test_${test_name} PRIVATE PkgConfig::PIXMAN)
-        elseif(test_name STREQUAL "dbus_peer")
-            target_link_libraries(test_${test_name} PRIVATE PkgConfig::GIO)
-        endif()
-        if(MSVC)
-            target_compile_options(test_${test_name} PRIVATE /W4)
-        else()
-            target_compile_options(test_${test_name} PRIVATE -Wall -Wextra -Wpedantic)
-        endif()
-        add_test(NAME ${test_name} COMMAND test_${test_name})
-    endforeach()
-    set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
-
-    add_executable(test_qemu_dbus_lifecycle
-        host/tests/test_qemu_dbus_lifecycle.cpp host/src/qemu_dbus.cpp)
-    target_link_libraries(test_qemu_dbus_lifecycle PRIVATE vqt_core PkgConfig::GIO)
-    add_test(NAME qemu_dbus_lifecycle COMMAND test_qemu_dbus_lifecycle)
-    set_tests_properties(qemu_dbus_lifecycle PROPERTIES TIMEOUT 15)
-
-    add_executable(test_dmabuf_snapshot
-        host/tests/test_dmabuf_snapshot.cpp
-        host/src/frame_fence.cpp
-        host/src/dmabuf_snapshot.cpp
-    )
-    target_include_directories(test_dmabuf_snapshot PRIVATE host/src)
-    target_link_libraries(test_dmabuf_snapshot PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::EGL)
-    add_test(NAME dmabuf_snapshot COMMAND test_dmabuf_snapshot)
-    set_tests_properties(dmabuf_snapshot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
-
-    add_executable(test_wheel_route host/tests/test_wheel_route.cpp)
-    target_include_directories(test_wheel_route PRIVATE host/src)
-    target_link_libraries(test_wheel_route PRIVATE Qt6::Gui)
-    add_test(NAME wheel_route COMMAND test_wheel_route)
-
-    add_executable(wheel_probe EXCLUDE_FROM_ALL
-        tools/wheel/probe.cpp
-        host/src/qemu_dbus.cpp host/src/ptp_input.cpp
-        host/src/display_widget.cpp host/src/frame_fence.cpp
-        host/src/dmabuf_snapshot.cpp host/src/fullscreen_texture_renderer.cpp)
-    target_compile_definitions(wheel_probe PRIVATE QT_NO_KEYWORDS)
-    target_link_libraries(wheel_probe PRIVATE vqt_core Qt6::Widgets Qt6::OpenGLWidgets
-        Qt6::Network OpenGL::OpenGL OpenGL::EGL PkgConfig::GIO PkgConfig::PIXMAN)
+    include(cmake/Tests.cmake)
 endif()
