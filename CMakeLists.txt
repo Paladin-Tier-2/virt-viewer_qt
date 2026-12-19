@@ -137,6 +137,11 @@ if(BUILD_TESTING)
     add_test(NAME dmabuf_snapshot COMMAND test_dmabuf_snapshot)
     set_tests_properties(dmabuf_snapshot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
+    add_executable(test_wheel_route host/tests/test_wheel_route.cpp)
+    target_include_directories(test_wheel_route PRIVATE host/src)
+    target_link_libraries(test_wheel_route PRIVATE Qt6::Gui)
+    add_test(NAME wheel_route COMMAND test_wheel_route)
+
     add_executable(wheel_probe EXCLUDE_FROM_ALL
         tools/wheel/probe.cpp
         host/src/qemu_dbus.cpp host/src/ptp_input.cpp

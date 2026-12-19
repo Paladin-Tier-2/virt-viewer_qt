@@ -2,10 +2,12 @@
 #include "ptp_input.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
+#include "wheel_route.hpp"
 
 #include <QDebug>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QGuiApplication>
 #include <QInputDevice>
 #include <QKeyEvent>
 #include <QLabel>
@@ -370,13 +372,16 @@ void DisplayWidget::flushMouseWheel() {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
-  if (ptpInput_ && ptpInput_->wheel(event)) {
+  static const bool wayland =
+      QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+  const bool physicalWheel = waylandWheel(*event, wayland);
+  if (!physicalWheel && ptpInput_ && ptpInput_->wheel(event)) {
     event->accept();
     return;
   }
   const QInputDevice *device = event->device();
-  const bool isTouchpad = device != nullptr &&
-      device->type() == QInputDevice::DeviceType::TouchPad;
+  const bool isTouchpad = !physicalWheel && device != nullptr &&
+                          device->type() == QInputDevice::DeviceType::TouchPad;
   QPoint delta = event->angleDelta();
   if (isTouchpad) {
     // Convert fractional wheel angles into conventional 120-unit detents.
