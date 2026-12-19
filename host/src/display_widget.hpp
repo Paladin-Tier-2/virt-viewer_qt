@@ -3,7 +3,6 @@
 #include "dmabuf_snapshot.hpp"
 #include "frame_fence.hpp"
 #include "keymap.hpp"
-#include "mouse_wheel.hpp"
 #include "qemu_dbus.hpp"
 #include "unique_fd.hpp"
 
@@ -126,8 +125,6 @@ private:
   std::uint32_t lastUiHeight_ = 0;
   PressedKeySet pressedKeys_;
   QPoint touchpadWheelRemainder_;
-  MouseWheelAccumulator mouseWheelX_;
-  MouseWheelAccumulator mouseWheelY_;
   double mouseScrollGain_ = 1.0;
   QTimer resizeTimer_;
   std::function<void()> fullscreenToggleHandler_;
