@@ -32,9 +32,20 @@ void testChecksCompleteMethodSignatures() {
       <arg type='u' direction='in'/><arg type='u' direction='in'/>
     </method>
   </interface>
+  <interface name='org.qemu.Display1.Mouse'>
+    <method name='Scroll'>
+      <arg type='i' direction='in'/><arg type='i' direction='in'/>
+    </method>
+  </interface>
 </node>
 )xml";
   using vqt::qemu::introspectionHasMethodSignature;
+  CHECK(introspectionHasMethodSignature(
+      introspection, "org.qemu.Display1.Mouse", "Scroll", "ii", ""));
+  CHECK(!introspectionHasMethodSignature(
+      introspection, "org.qemu.Display1.Mouse", "Scroll", "uu", ""));
+  CHECK(!introspectionHasMethodSignature(
+      introspection, "org.qemu.Display1.Mouse", "Scroll", "ii", "b"));
   CHECK(introspectionHasMethodSignature(
       introspection, "org.qemu.Display1.Console", "RegisterListener", "h", ""));
   CHECK(introspectionHasMethodSignature(

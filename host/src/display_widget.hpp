@@ -46,6 +46,7 @@ public:
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
   void setPtpInput(PtpInput *input) noexcept { ptpInput_ = input; }
+  void setMouseScrollGain(double gain) noexcept { mouseScrollGain_ = gain; }
   void setFullscreenToggleHandler(std::function<void()> handler);
 
 protected:
@@ -126,6 +127,7 @@ private:
   std::uint32_t lastUiHeight_ = 0;
   PressedKeySet pressedKeys_;
   QPoint touchpadWheelRemainder_;
+  double mouseScrollGain_ = 1.0;
   QTimer resizeTimer_;
   std::function<void()> fullscreenToggleHandler_;
   QLabel *scanoutError_ = nullptr;

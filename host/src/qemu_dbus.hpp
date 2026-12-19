@@ -2,6 +2,7 @@
 
 #include "frame_damage.hpp"
 #include "keymap.hpp"
+#include "mouse_wheel.hpp"
 #include "unique_fd.hpp"
 #include "wire.hpp"
 
@@ -46,6 +47,9 @@ public:
   void sendKey(QNumber qnumber, bool pressed);
   void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
   void sendMouseRelative(int dx, int dy);
+  // D-Bus capability only. The guest negotiates HID resolution separately.
+  bool supportsScroll() const noexcept { return supportsScroll_; }
+  void sendMouseWheel(int x, int y, double gain);
   void sendMouseButton(std::uint32_t button, bool pressed);
 
 private:
@@ -89,6 +93,8 @@ private:
   GDBusNodeInfo *listenerNode_ = nullptr;
   guint listenerRegistration_ = 0;
   std::string consolePath_;
+  bool supportsScroll_ = false;
+  MouseWheelAccumulator wheelX_, wheelY_;
   QemuDisplayCallbacks callbacks_;
   std::uint64_t disableCalls_ = 0;
   std::uint64_t softwareScanoutCalls_ = 0;

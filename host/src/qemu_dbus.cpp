@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -222,6 +224,8 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
           "QEMU console does not advertise the expected "
           "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
     }
+    supportsScroll_ = qemu::introspectionHasMethodSignature(
+        introspectionXml, "org.qemu.Display1.Mouse", "Scroll", "ii", "");
     g_message("Connected to QEMU display D-Bus console %s",
               consolePath_.c_str());
 
@@ -476,6 +480,34 @@ void QemuDbusClient::sendMouseAbsolute(std::uint32_t x, std::uint32_t y) {
 void QemuDbusClient::sendMouseRelative(int dx, int dy) {
   callAsync("org.qemu.Display1.Mouse", "RelMotion",
             g_variant_new("(ii)", dx, dy));
+}
+
+void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
+  const int dx = wheelX_.consume(x, gain, supportsScroll_);
+  const int dy = wheelY_.consume(y, gain, supportsScroll_);
+  if (!dx && !dy)
+    return;
+
+  static const bool trace = g_getenv("VQT_WHEEL_TRACE") != nullptr;
+  if (trace) {
+    const int unit = supportsScroll_ ? 1 : 120;
+    std::fprintf(stderr, "sent %" G_GINT64_FORMAT " %d %d\n",
+                 g_get_monotonic_time(), dx * unit, dy * unit);
+  }
+  if (supportsScroll_) {
+    // Qt counts up as positive. QEMU counts down as positive.
+    callAsync("org.qemu.Display1.Mouse", "Scroll", g_variant_new("(ii)", dx, -dy));
+    return;
+  }
+  const auto detents = [this](int count, unsigned positive, unsigned negative) {
+    const unsigned button = count > 0 ? positive : negative;
+    for (int i = 0; i < std::abs(count); ++i) {
+      sendMouseButton(button, true);
+      sendMouseButton(button, false);
+    }
+  };
+  detents(dy, 3, 4);
+  detents(dx, 8, 7);
 }
 
 void QemuDbusClient::sendMouseButton(std::uint32_t button, bool pressed) {
