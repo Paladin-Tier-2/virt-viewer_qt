@@ -704,18 +704,14 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
       damage_.id = ++batchId_;
       traceFrame(damage_.id, "arrival");
     }
-    const bool wasFull = damage_.full;
     damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
     queuedUpdates_.push_back(invocation);
-    if (!wasFull && damage_.full && captureSource_) {
-      g_source_remove(captureSource_);
-      captureSource_ = 0;
-    }
     if (!captureSource_ && !fenceSource_) {
-      // Partial rectangles can arrive in separate socket reads. Give them
-      // one millisecond to gather, without delaying a full-screen update.
-      captureSource_ = g_timeout_add_full(
-          G_PRIORITY_DEFAULT, damage_.full ? 0 : 1,
+      // Let already queued calls share one read. A virgl resource flush can
+      // be a single partial rectangle and blocks the next GPU command until
+      // our reply, so never wait for a timer to collect speculative damage.
+      captureSource_ = g_idle_add_full(
+          G_PRIORITY_DEFAULT,
           [](gpointer data) -> gboolean {
             auto *self = static_cast<QemuDbusClient *>(data);
             self->captureSource_ = 0;
