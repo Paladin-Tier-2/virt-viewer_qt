@@ -1,4 +1,5 @@
 #include "ptp_input.hpp"
+#include "frame_trace.hpp"
 
 #include <QByteArray>
 #include <QDebug>
@@ -116,6 +117,11 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
         connect(&socket_, &QLocalSocket::disconnected, this, disconnected);
     }
     readNativeGeometry(*transport_, config);
+    if (traceFrames()) {
+        connect(transport_, &QIODevice::bytesWritten, this, [this](qint64 bytes) {
+            traceFrame(0, "written", bytes, transport_->bytesToWrite());
+        });
+    }
     if (settings.status() != QSettings::NoError) {
         throw std::runtime_error("Unable to read PTP configuration");
     }
@@ -125,7 +131,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     keepalive_.setInterval(100);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
-        sendFrames(model_.onKeepalive(nowNs()));
+        sendFrames(model_.onKeepalive(nowNs()), true);
     });
     noPhaseEnd_.setSingleShot(true);
     noPhaseEnd_.setInterval(160);
@@ -155,7 +161,7 @@ void PtpInput::reset() {
     inactivity_.stop();
 }
 
-void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames) {
+void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive) {
     if (!transport_ ||
         (tcp_ ? nativeSocket_.state() != QAbstractSocket::ConnectedState
               : socket_.state() != QLocalSocket::ConnectedState)) {
@@ -190,6 +196,11 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames) {
             if (tcp_) { nativeSocket_.abort(); } else { socket_.abort(); }
             reset();
             return;
+        }
+        if (traceFrames()) {
+            const auto &contact = frame.contacts[0];
+            const char *kind = keepalive ? "keepalive" : contact.tipSwitch ? "contact" : "lift";
+            traceFrame(0, kind, contact.x, contact.y);
         }
     }
     if (!frames.empty()) {

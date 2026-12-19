@@ -25,7 +25,7 @@ public:
 
 private:
     static std::uint64_t nowNs();
-    void sendFrames(const std::vector<ptp::Frame>& frames);
+    void sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive = false);
     void reset();
     void finishPan();
     void noteInput();

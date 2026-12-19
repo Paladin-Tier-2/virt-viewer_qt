@@ -114,6 +114,17 @@ install(FILES config/viewer.ini config/touchpad.ini
 include(CTest)
 
 if(BUILD_TESTING)
+    find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME scroll_trace COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/host/tests/test_scroll_trace.py)
+    endif()
+
+    pkg_check_modules(GBM QUIET IMPORTED_TARGET gbm)
+    if(GBM_FOUND)
+        add_executable(scroll_probe EXCLUDE_FROM_ALL host/tests/scroll_probe.cpp)
+        target_link_libraries(scroll_probe PRIVATE vqt_host PkgConfig::GBM)
+    endif()
     add_executable(test_frame_clock host/tests/test_frame_clock.cpp)
     target_include_directories(test_frame_clock PRIVATE host/src)
     add_test(NAME frame_clock COMMAND test_frame_clock)
