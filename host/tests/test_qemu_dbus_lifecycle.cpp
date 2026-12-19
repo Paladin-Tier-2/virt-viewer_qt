@@ -18,6 +18,10 @@ struct QemuDbusClientTestAccess {
   static std::unique_ptr<QemuDbusClient> create(GDBusConnection *peer) {
     return std::unique_ptr<QemuDbusClient>(new QemuDbusClient(peer));
   }
+  static void setDimensions(QemuDbusClient &client) {
+    client.scanoutWidth_ = 100;
+    client.scanoutHeight_ = 100;
+  }
   static std::size_t queued(const QemuDbusClient &client) {
     return client.queuedUpdates_.size();
   }
@@ -100,16 +104,25 @@ void testLifecycle() {
 
   vqt::UniqueFd signal(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
   CHECK(signal);
+  vqt::UniqueFd batchSignal(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+  CHECK(batchSignal);
   int captures = 0;
   int disables = 0;
   bool closeReady = false;
-  Reply first, obsolete, disable, last, duringClose;
+  Reply first, left, right, obsolete, disable, last, duringClose;
   auto client = vqt::QemuDbusClientTestAccess::create(peer);
   vqt::QemuDisplayCallbacks callbacks;
   callbacks.updateDmaBuf = [&](const vqt::FrameDamage &damage) {
-    CHECK(damage.count == 1);
     ++captures;
-    vqt::UniqueFd fence(fcntl(signal.get(), F_DUPFD_CLOEXEC, 0));
+    if (captures == 2) {
+      CHECK(damage.id == 2 && damage.count == 2 && !damage.full);
+      CHECK(damage.x == 10 && damage.y == 20);
+      CHECK(damage.width == 60 && damage.height == 30);
+    } else {
+      CHECK(damage.count == 1 && damage.full);
+    }
+    const int fd = captures == 2 ? batchSignal.get() : signal.get();
+    vqt::UniqueFd fence(fcntl(fd, F_DUPFD_CLOEXEC, 0));
     CHECK(fence);
     return fence;
   };
@@ -117,40 +130,49 @@ void testLifecycle() {
   client->startListening(std::move(callbacks));
 
   try {
+    vqt::QemuDbusClientTestAccess::setDimensions(*client);
     update(server, first);
     waitFor([&] { return captures == 1; });
     CHECK(!first.done);
+    send(server, "UpdateDMABUF", g_variant_new("(iiii)", 10, 20, 20, 20), left);
+    send(server, "UpdateDMABUF", g_variant_new("(iiii)", 50, 30, 20, 20), right);
+    waitFor([&] { return vqt::QemuDbusClientTestAccess::queued(*client) == 2; });
+    CHECK(eventfd_write(signal.get(), 1) == 0);
+    waitFor([&] { return first.done && captures == 2; });
+    CHECK(first.success && !left.done && !right.done);
+    eventfd_t counter;
+    CHECK(eventfd_read(signal.get(), &counter) == 0);
+
     update(server, obsolete);
     send(server, "Disable", nullptr, disable);
     waitFor([&] {
       return vqt::QemuDbusClientTestAccess::queued(*client) == 1 &&
              vqt::QemuDbusClientTestAccess::deferred(*client) == 1;
     });
-    CHECK(captures == 1 && disables == 0);
-    CHECK(!first.done && !obsolete.done && !disable.done);
+    CHECK(captures == 2 && disables == 0);
+    CHECK(!left.done && !right.done && !obsolete.done && !disable.done);
 
-    CHECK(eventfd_write(signal.get(), 1) == 0);
-    waitFor([&] { return first.done && obsolete.done && disable.done; });
-    CHECK(first.success && obsolete.success && disable.success);
-    CHECK(captures == 1 && disables == 1);
-    eventfd_t counter;
-    CHECK(eventfd_read(signal.get(), &counter) == 0);
+    CHECK(eventfd_write(batchSignal.get(), 1) == 0);
+    waitFor([&] { return left.done && right.done && obsolete.done && disable.done; });
+    CHECK(left.success && right.success && obsolete.success && disable.success);
+    CHECK(captures == 2 && disables == 1);
 
     update(server, last);
-    waitFor([&] { return captures == 2; });
+    waitFor([&] { return captures == 3; });
     CHECK(!client->prepareClose([&] { closeReady = true; }));
     update(server, duringClose);
     waitFor([&] {
       return vqt::QemuDbusClientTestAccess::deferred(*client) == 1;
     });
-    CHECK(!closeReady && !last.done && !duringClose.done && captures == 2);
+    CHECK(!closeReady && !last.done && !duringClose.done && captures == 3);
     CHECK(eventfd_write(signal.get(), 1) == 0);
     waitFor([&] { return closeReady && last.done && duringClose.done; });
-    CHECK(last.success && duringClose.success && captures == 2);
+    CHECK(last.success && duringClose.success && captures == 3);
     CHECK(client->prepareClose({}));
   } catch (...) {
     // Do not leave a synthetic fence unsignalled on a test failure.
     eventfd_write(signal.get(), 1);
+    eventfd_write(batchSignal.get(), 1);
     throw;
   }
 }

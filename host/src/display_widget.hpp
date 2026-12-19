@@ -2,6 +2,7 @@
 
 #include "dmabuf_snapshot.hpp"
 #include "frame_fence.hpp"
+#include "frame_presenter.hpp"
 #include "keymap.hpp"
 #include "qemu_dbus.hpp"
 #include "unique_fd.hpp"
@@ -117,6 +118,7 @@ private:
   GLuint texture_ = 0;
   DmaBufSnapshot dmaBufSnapshot_;
   FrameFence frameFence_;
+  FramePresenter presenter_;
   std::uint64_t exportedFences_ = 0;
   std::uint32_t guestWidth_ = 0;
   std::uint32_t guestHeight_ = 0;

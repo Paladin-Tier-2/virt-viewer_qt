@@ -68,6 +68,8 @@ private:
   guint32 scanoutWidth_ = 0;
   guint32 scanoutHeight_ = 0;
   FrameDamage damage_;
+  std::uint64_t batchId_ = 0;
+  std::uint64_t captureId_ = 0;
   Replies queuedUpdates_;
   guint captureSource_ = 0;
   void captureUpdates();

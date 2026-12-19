@@ -24,8 +24,35 @@ add_library(vqt_core STATIC
 target_include_directories(vqt_core PUBLIC host/src)
 target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
-add_executable(virt-viewer-qt
-    host/src/main.cpp
+add_library(vqt_presentation STATIC host/src/presentation_feedback.cpp)
+target_include_directories(vqt_presentation PUBLIC host/src)
+target_link_libraries(vqt_presentation PRIVATE Qt6::Gui)
+option(VQT_WAYLAND_PRESENTATION "Use Wayland presentation timing when available" ON)
+if(VQT_WAYLAND_PRESENTATION)
+    pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
+    pkg_get_variable(PROTOCOLS_DIR wayland-protocols pkgdatadir)
+    find_program(WAYLAND_SCANNER wayland-scanner)
+    set(protocol "${PROTOCOLS_DIR}/stable/presentation-time/presentation-time.xml")
+    get_target_property(gui_includes Qt6::Gui INTERFACE_INCLUDE_DIRECTORIES)
+    find_path(VQT_QPA_INCLUDE qpa/qplatformnativeinterface.h
+        HINTS ${gui_includes} PATH_SUFFIXES "${Qt6Gui_VERSION}/QtGui")
+    if(WAYLAND_FOUND AND WAYLAND_SCANNER AND EXISTS "${protocol}" AND VQT_QPA_INCLUDE)
+        enable_language(C)
+        add_custom_command(OUTPUT presentation-time-client.h presentation-time.c
+            COMMAND ${WAYLAND_SCANNER} client-header ${protocol} presentation-time-client.h
+            COMMAND ${WAYLAND_SCANNER} private-code ${protocol} presentation-time.c
+            DEPENDS "${protocol}" VERBATIM)
+        target_sources(vqt_presentation PRIVATE presentation-time-client.h presentation-time.c)
+        target_include_directories(vqt_presentation PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VQT_QPA_INCLUDE})
+        target_compile_definitions(vqt_presentation PRIVATE VQT_WAYLAND_PRESENTATION)
+        target_link_libraries(vqt_presentation PRIVATE PkgConfig::WAYLAND)
+        message(STATUS "Wayland presentation feedback enabled")
+    else()
+        message(STATUS "Wayland timing unavailable (requires Qt QPA headers, wayland-client, protocols and scanner)")
+    endif()
+endif()
+
+add_library(vqt_host STATIC
     host/src/launch_options.cpp
     host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
@@ -33,14 +60,16 @@ add_executable(virt-viewer-qt
     host/src/bridge_client.cpp
     host/src/ptp_input.cpp
     host/src/display_widget.cpp
+    host/src/frame_presenter.cpp
     host/src/frame_fence.cpp
     host/src/dmabuf_snapshot.cpp
     host/src/fullscreen_texture_renderer.cpp
     host/src/main_window.cpp
 )
-target_compile_definitions(virt-viewer-qt PRIVATE QT_NO_KEYWORDS)
-target_link_libraries(virt-viewer-qt PRIVATE
+target_compile_definitions(vqt_host PUBLIC QT_NO_KEYWORDS)
+target_link_libraries(vqt_host PUBLIC
     vqt_core
+    vqt_presentation
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -54,7 +83,10 @@ target_link_libraries(virt-viewer-qt PRIVATE
     ${CMAKE_DL_LIBS}
 )
 
-foreach(target IN ITEMS vqt_core virt-viewer-qt)
+add_executable(virt-viewer-qt host/src/main.cpp)
+target_link_libraries(virt-viewer-qt PRIVATE vqt_host)
+
+foreach(target IN ITEMS vqt_core vqt_host virt-viewer-qt)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4)
     else()
@@ -82,6 +114,10 @@ install(FILES config/viewer.ini config/touchpad.ini
 include(CTest)
 
 if(BUILD_TESTING)
+    add_executable(test_frame_clock host/tests/test_frame_clock.cpp)
+    target_include_directories(test_frame_clock PRIVATE host/src)
+    add_test(NAME frame_clock COMMAND test_frame_clock)
+
     add_executable(test_launch_options host/tests/test_launch_options.cpp host/src/launch_options.cpp)
     target_include_directories(test_launch_options PRIVATE host/src)
     target_link_libraries(test_launch_options PRIVATE Qt6::Core)

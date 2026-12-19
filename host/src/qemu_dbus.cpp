@@ -2,6 +2,7 @@
 #include "dbus_peer.hpp"
 #include "qemu_protocol.hpp"
 #include "scanout.hpp"
+#include "frame_trace.hpp"
 
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
@@ -377,6 +378,8 @@ void QemuDbusClient::captureUpdates() {
   }
   pendingReplies_.swap(queuedUpdates_);
   try {
+    captureId_ = damage_.id;
+    traceFrame(captureId_, "capture", damage_.count, damage_.full);
     pendingFence_ = callbacks_.updateDmaBuf(std::exchange(damage_, {}));
     if (!pendingFence_) {
       completeRead(true);
@@ -398,6 +401,7 @@ void QemuDbusClient::captureUpdates() {
 
 void QemuDbusClient::completeRead(bool success) {
   fenceSource_ = 0;
+  traceFrame(captureId_, "reply", success, pendingReplies_.size());
   pendingFence_.reset();
   replyAll(pendingReplies_, success ? nullptr : "DMA-BUF GPU fence failed");
   pendingReplies_.clear();
@@ -664,6 +668,10 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     }
     // QEMU may issue one call per damage rectangle in one refresh. Keep
     // every invocation until one snapshot covers the accumulated damage.
+    if (queuedUpdates_.empty()) {
+      damage_.id = ++batchId_;
+      traceFrame(damage_.id, "arrival");
+    }
     const bool wasFull = damage_.full;
     damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
     queuedUpdates_.push_back(invocation);

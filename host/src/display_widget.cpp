@@ -2,6 +2,7 @@
 #include "ptp_input.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
+#include "frame_trace.hpp"
 
 #include <QDebug>
 #include <QEvent>
@@ -49,7 +50,7 @@ std::uint32_t clampCoordinate(double coordinate, int widgetExtent,
 
 DisplayWidget::DisplayWidget(QWidget *parent)
     : QOpenGLWidget(parent),
-      renderer_(std::make_unique<FullscreenTextureRenderer>()) {
+      renderer_(std::make_unique<FullscreenTextureRenderer>()), presenter_(*this) {
   setFocusPolicy(Qt::StrongFocus);
   setMouseTracking(true);
   setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
@@ -170,6 +171,7 @@ void DisplayWidget::clearScanoutError() { scanoutError_->hide(); }
 void DisplayWidget::initializeGL() {
   gl_ = context()->functions();
   gl_->initializeOpenGLFunctions();
+  presenter_.reset();
   dmaBufSnapshot_.reset();
 
   QString rendererError;
@@ -237,6 +239,7 @@ void DisplayWidget::paintGL() {
               << guestHeight_;
     }
   } else if (dma != nullptr) {
+    presenter_.painted();
     ++paintedDmaBufFrames_;
     if (!firstDmaBufFrameLogged_) {
       firstDmaBufFrameLogged_ = true;
@@ -352,6 +355,10 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
+  if (traceFrames()) {
+    const auto delta = event->pixelDelta().isNull() ? event->angleDelta() : event->pixelDelta();
+    traceFrame(0, "wheel", event->timestamp(), delta.y() ? delta.y() : delta.x());
+  }
   if (ptpInput_ && ptpInput_->wheel(event)) {
     event->accept();
     return;
@@ -565,10 +572,12 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       throw std::runtime_error(message.toStdString());
     }
     const std::clock_t cpuStart = std::clock();
+    const bool partial = !damage.full && dmaBufSnapshot_.texture() != 0;
     const bool rendered = dmaBufSnapshot_.capture(
         *gl_, QSize(static_cast<int>(dma->width), static_cast<int>(dma->height)),
         [this, dma] { return drawTexture(texture_, dma->y0Top); },
-        damage.full ? QRect() : QRect(damage.x, damage.y, damage.width, damage.height));
+        partial ? QRect(damage.x, damage.y, damage.width, damage.height)
+                : QRect());
     const std::clock_t cpuEnd = std::clock();
     if (cpuStart != static_cast<std::clock_t>(-1) &&
         cpuEnd != static_cast<std::clock_t>(-1) && cpuEnd >= cpuStart) {
@@ -607,7 +616,8 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       throw std::runtime_error(message.toStdString());
     }
 
-    update();
+    traceFrame(damage.id, "captured", bool(fence));
+    presenter_.captured(damage.id, partial);
   };
 
   if (QThread::currentThread() == thread()) {
@@ -738,6 +748,7 @@ void DisplayWidget::defineCursor(int width, int height, int hotX, int hotY,
 }
 
 void DisplayWidget::destroyBacking() {
+  presenter_.reset();
   dmaBufSnapshot_.reset();
   if (texture_ != 0) {
     if (gl_ != nullptr && context() != nullptr &&
@@ -885,6 +896,7 @@ void DisplayWidget::sendPointerPosition(const QPointF &position) {
 }
 
 void DisplayWidget::sendWheelButton(std::uint32_t button) {
+  traceFrame(0, "button", button);
   if (qemuClient_ != nullptr) {
     qemuClient_->sendMouseButton(button, true);
     qemuClient_->sendMouseButton(button, false);

@@ -12,6 +12,7 @@ namespace vqt {
 struct FrameDamage {
   int x = 0, y = 0, width = 0, height = 0;
   bool full = false;
+  std::uint64_t id = 0;
   std::uint64_t count = 0;
 
   void add(int left, int top, int w, int h, std::uint32_t columns,
