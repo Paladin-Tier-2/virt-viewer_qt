@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <optional>
@@ -482,6 +483,12 @@ void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
   if (!dx && !dy)
     return;
 
+  static const bool trace = g_getenv("VQT_WHEEL_TRACE") != nullptr;
+  if (trace) {
+    const int unit = supportsScroll_ ? 1 : 120;
+    std::fprintf(stderr, "sent %" G_GINT64_FORMAT " %d %d\n",
+                 g_get_monotonic_time(), dx * unit, dy * unit);
+  }
   if (supportsScroll_) {
     // Qt counts up as positive. QEMU counts down as positive.
     callAsync("org.qemu.Display1.Mouse", "Scroll", g_variant_new("(ii)", dx, -dy));

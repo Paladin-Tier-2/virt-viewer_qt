@@ -20,9 +20,11 @@ def describe(label, samples):
 
 def analyze(run, device=None, gain=1):
     qt = (run / "qt.log").read_text().splitlines()
-    route = next(row.split()[1] for row in qt if row.startswith("route "))
+    route = next((row.split()[-1] for row in qt if row.startswith(("route ", "wheel "))), "unknown")
+    sent = [list(map(int, row.split()[1:])) for row in qt if row.startswith("sent ")]
     events = [list(map(int, row.split()[1:5])) for row in qt if row.startswith("wheel ")]
-    guest = (run / "guest.log").read_text(errors="replace").splitlines()
+    log = run / "guest.log"
+    guest = log.read_text(errors="replace").splitlines() if log.exists() else []
     received = [tuple(map(int, row.split()[1:])) for row in guest if row.startswith("EVENT ")]
     print(f"Qt route {route}, {len(events)} samples")
     if not events:
@@ -33,6 +35,10 @@ def analyze(run, device=None, gain=1):
             continue
         describe(f"Qt {axis}", raw)
         print("  Qt deltas", sorted({v for _, v in raw})[:20])
+        if sent:
+            describe(f"D-Bus {axis}", [(e[0], e[idx-1]) for e in sent if e[idx-1]])
+        if not guest and device is None:
+            continue
         for code, unit in [(fine, 1), (coarse, 120)]:
             samples = [(t, v * unit) for t, _, kind, c, v in received if kind == 2 and c == code]
             if samples:
