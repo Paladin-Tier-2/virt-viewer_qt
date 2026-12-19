@@ -1,5 +1,5 @@
 """Summarize input clocks independently. Only compare distances across clocks."""
-from itertools import pairwise, takewhile
+from itertools import pairwise
 from pathlib import Path
 from statistics import median
 import sys
@@ -16,6 +16,31 @@ def describe(label, samples):
     if gaps:
         print(f", gaps median {median(gaps):.2f} ms, max {max(gaps):.2f} ms", end="")
     print()
+
+
+def flicks(samples):
+    groups = []
+    for t, delta in samples:
+        if not groups or t - groups[-1][-1][0] > 250_000:
+            groups.append([])
+        groups[-1].append((t, delta))
+    return groups
+
+
+def flick_summary(raw, dispatched, guest):
+    # Compare durations within each clock. Only Qt and dispatch share an epoch.
+    inputs, sends, arrivals = map(flicks, (raw, dispatched, guest))
+    if not inputs or len(inputs) != len(sends):
+        return
+    tails = [(s[-1][0] - r[-1][0]) / 1000 for r, s in zip(inputs, sends)]
+    noun = "flick" if len(tails) == 1 else "flicks"
+    print(f"  {len(tails)} {noun}, last Qt to final dispatch: "
+          f"median {median(tails):.3f} ms, max {max(tails):.3f} ms")
+    if len(inputs) == len(arrivals):
+        spans = [(a[-1][0] - a[0][0] - (r[-1][0] - r[0][0])) / 1000
+                 for r, a in zip(inputs, arrivals)]
+        print(f"  Guest minus Qt flick duration: median {median(spans):.2f} ms, "
+              f"max {max(spans):.2f} ms")
 
 
 def analyze(run, device=None, gain=1):
@@ -35,23 +60,26 @@ def analyze(run, device=None, gain=1):
             continue
         describe(f"Qt {axis}", raw)
         print("  Qt deltas", sorted({v for _, v in raw})[:20])
-        if sent:
-            describe(f"D-Bus {axis}", [(e[0], e[idx-1]) for e in sent if e[idx-1]])
+        dispatched = [(e[0], e[idx-1]) for e in sent if e[idx-1]]
+        if dispatched:
+            describe(f"D-Bus {axis}", dispatched)
         if not guest and device is None:
+            flick_summary(raw, dispatched, [])
             continue
         for code, unit in [(fine, 1), (coarse, 120)]:
             samples = [(t, v * unit) for t, _, kind, c, v in received if kind == 2 and c == code]
             if samples:
                 break
         describe(f"Guest {axis} (evdev {code})", samples)
-        if device and idx == 3:
-            describe("  First positive segment", list(takewhile(lambda p: p[1] > 0, samples)))
+        flick_summary(raw, dispatched, samples)
         if device and gain in (1, 2):
             expected = sum(v for _, v in raw) * gain
             if device == "tablet" and idx == 2:
                 expected = 0  # QEMU virtio-tablet does not advertise REL_HWHEEL.
             if expected != sum(v for _, v in samples):
                 raise SystemExit(f"{axis} distance mismatch, expected {expected}")
+            if expected and sum(abs(v) for _, v in samples) != sum(abs(v) for _, v in raw) * gain:
+                raise SystemExit(f"{axis} total travel mismatch")
             if expected and device != "tablet" and code != fine:
                 raise SystemExit("Missing high-resolution reports")
     if device in ("tablet", "wheel"):

@@ -21,6 +21,7 @@ parser.add_argument("--pace", action="store_true", help="spread whole clicks ove
 parser.add_argument("--gain", type=float, default=1.0)
 parser.add_argument("--period", type=int, default=12)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--replay", type=Path, help="replay elapsed-ms and angle pairs on a Wayland touchpad seat")
 mode.add_argument("--live", action="store_true")
 mode.add_argument("--detents", action="store_true", help="send only whole wheel clicks")
 args = parser.parse_args()
@@ -38,6 +39,11 @@ cmd = [str(args.qemu), "-machine", "pc-q35-9.2,accel=kvm", "-cpu", "host",
        "-initrd", str(build / "wheel.cpio"), "-append", "console=ttyS0 quiet panic=-1"]
 if args.device != "tablet":
     cmd.extend(["-device", "usb-mouse,wheel-only=on" if args.device == "wheel" else "usb-mouse"])
+if args.replay:
+    # Private test socket. Never connect a replay to the user's touchpad service.
+    (run / "ptp.ini").write_text(f"[native]\nsocket={run}/ptp\n")
+    cmd.extend(["-chardev", f"socket,id=ptp,path={run}/ptp,server=on,wait=off",
+                "-device", "usb-ptp,chardev=ptp"])
 if (args.qemu.parent.parent / "pc-bios").is_dir():
     cmd.extend(["-L", str(args.qemu.parent.parent / "pc-bios")])
 
@@ -79,10 +85,13 @@ with subprocess.Popen(cmd) as vm:
                 env = dict(os.environ, VQT_WHEEL_TRACE="1", VQT_WHEEL_PACE=str(int(args.pace)))
                 if args.detents:
                     env["VQT_PROBE_DETENTS"] = "1"
-                if not args.live:
+                if args.replay:
+                    env.update(QT_QPA_PLATFORM="wayland", VQT_PROBE_REPLAY=str(args.replay),
+                               VQT_PROBE_INI=str(run / "ptp.ini"))
+                elif not args.live:
                     env["QT_QPA_PLATFORM"] = "offscreen"
                 subprocess.run([build / "wheel_probe", str(client.fileno()), str(args.gain),
-                                "live" if args.live else str(args.period)],
+                                "replay" if args.replay else "live" if args.live else str(args.period)],
                                env=env, pass_fds=(client.fileno(),), stderr=log,
                                timeout=110, check=True)
             time.sleep(.3)
@@ -93,7 +102,14 @@ with subprocess.Popen(cmd) as vm:
 
 (run / "settings.json").write_text(json.dumps({
     "pace": args.pace, "device": args.device, "qemu": str(args.qemu), "gain": args.gain,
-    "mode": "live" if args.live else "detents" if args.detents else "mixed",
-    "period": None if args.live else args.period,
+    "mode": "replay" if args.replay else "live" if args.live else "detents" if args.detents else "mixed",
+    "period": None if args.live or args.replay else args.period,
 }, indent=2))
+if args.replay:
+    lines = (run / "qt.log").read_text().splitlines()
+    incoming = [row.split()[2] for row in lines if row.startswith("input ")]
+    routed = [row.split()[4] for row in lines if row.startswith("wheel ")]
+    print(next(row for row in lines if row.startswith("seat ")))
+    if not incoming or incoming != routed:
+        raise SystemExit(f"Only {len(routed)} of {len(incoming)} samples took the wheel route")
 analyze(run, None if args.live else args.device, args.gain)

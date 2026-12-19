@@ -11,8 +11,8 @@ VQT_WHEEL_PACE=0 ./wheel-test.sh
 VQT_WHEEL_PACE=1 ./wheel-test.sh
 ```
 
-The wrapper defaults to pacing on. Launching the executable directly leaves it
-off. The normal shortcut still uses the installed viewer. At 2× gain the legacy
+Both the wrapper and executable default to direct delivery. The normal shortcut
+still uses the installed viewer. With pacing enabled at 2× gain the legacy
 path sends the first click immediately and the second 16 ms later. This affects
 only unmodified vertical mouse clicks of ±120 with no buttons down. Other
 gains on the legacy path keep the original timing.
@@ -41,6 +41,23 @@ delta. It only handles messages sent to its window. Compare intervals and
 distances across logs. The clocks have different origins and cannot measure
 one-way latency by subtraction. An application can accumulate small deltas
 before it scrolls.
+
+## Separate mouse input from document motion
+
+[Qt Wayland](https://github.com/qt/qtbase/blob/v6.11.2/src/plugins/platforms/wayland/qwaylandwindow.cpp#L1247)
+can label every wheel event with the same seat device. The
+[axis source](https://github.com/qt/qtbase/blob/v6.11.2/src/plugins/platforms/wayland/qwaylandinputdevice.cpp#L1131)
+distinguishes wheels from continuous finger input. The viewer routes
+unsynthesized, angle-only Wayland events without a scroll phase to the
+mouse path even when the primary device is called a touchpad.
+
+Open wheel-motion.html locally in both browsers at the same zoom. It starts
+mid-page so either direction works. Make isolated flicks, leaving two seconds
+between them. A passive listener records browser wheel delivery. The chart
+estimates page speed from scroll position using a trailing window of about
+24 ms. The stop time is the last position change, relative to the final
+browser wheel event. These are browser animation samples. They cannot
+establish when the host compositor displayed each frame. Reload to reset.
 
 ## Exercise both transports without a Windows disk
 
@@ -105,3 +122,21 @@ Without an enhanced device, QEMU converts accumulated distances to legacy
 detents. Use the wheel target for fine input tests. The experimental USB
 descriptor and migration state differ from stock QEMU. Keep this build
 separate from saved or running production guests.
+
+
+## Replay a physical wheel trace
+
+In a Wayland session where Qt reports a touchpad as the primary pointer,
+use `--replay` with QEMU builds that include usb-ptp. Each input line holds
+elapsed milliseconds and signed vertical angle units, separated by whitespace.
+Use ascending timestamps up to 90 seconds. For example, a short flick can
+contain `0 -120`, `15 -120` and `25 -120` on separate lines.
+
+```sh
+python3 tools/wheel/run.py tablet --replay build/flick.txt --gain 2 --qemu /opt/qemu-ptp/bin/qemu-system-x86_64
+```
+
+The test attaches a dedicated touchpad socket inside its temporary directory.
+It verifies every input took the mouse route. The analyzer splits flicks after
+250 ms of silence and compares Qt and guest durations within their own clocks.
+The change in duration measures how much the input spread out. Absolute latency requires synchronized clocks.
