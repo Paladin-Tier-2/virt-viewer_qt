@@ -123,6 +123,7 @@ int main(int argc, char *argv[]) {
   worker->start();
 
   auto *display = new vqt::DisplayWidget();
+  display->setMouseScrollGain(options.mouseScrollGain);
   vqt::MainWindow window(display);
   window.setWindowTitle(title);
   QObject::connect(&instance, &QLocalServer::newConnection, &window, [&] {
