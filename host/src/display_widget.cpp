@@ -2,10 +2,12 @@
 #include "ptp_input.hpp"
 #include "fullscreen_texture_renderer.hpp"
 #include "scanout.hpp"
+#include "wheel_route.hpp"
 
 #include <QDebug>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QGuiApplication>
 #include <QInputDevice>
 #include <QKeyEvent>
 #include <QLabel>
@@ -21,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -352,13 +355,19 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
-  if (ptpInput_ && ptpInput_->wheel(event)) {
+  static const bool wayland =
+      QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+  const bool physicalWheel = waylandWheel(*event, wayland);
+  if (physicalWheel && ptpInput_) {
+    // The shared Wayland seat can still have contacts from a previous gesture.
+    ptpInput_->cancel();
+  } else if (ptpInput_ && ptpInput_->wheel(event)) {
     event->accept();
     return;
   }
   const QInputDevice *device = event->device();
-  const bool isTouchpad = device != nullptr &&
-      device->type() == QInputDevice::DeviceType::TouchPad;
+  const bool isTouchpad = !physicalWheel && device != nullptr &&
+                          device->type() == QInputDevice::DeviceType::TouchPad;
   QPoint delta = event->angleDelta();
   if (isTouchpad) {
     // Convert fractional wheel angles into conventional 120-unit detents.
@@ -375,13 +384,16 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
     event->accept();
     return;
   }
-  const int vertical = mouseWheelY_.consume(delta.y(), mouseScrollGain_);
-  const int horizontal = mouseWheelX_.consume(delta.x(), mouseScrollGain_);
-  for (int y = vertical; y != 0; y += y > 0 ? -1 : 1) {
-    sendWheelButton(y > 0 ? 3 : 4);
-  }
-  for (int x = horizontal; x != 0; x += x > 0 ? -1 : 1) {
-    sendWheelButton(x < 0 ? 7 : 8);
+  if (qemuClient_) {
+    static const bool trace = qEnvironmentVariableIsSet("VQT_WHEEL_TRACE");
+    if (trace) {
+      std::fprintf(stderr, "wheel %" G_GINT64_FORMAT " %llu %d %d %s\n",
+                   g_get_monotonic_time(),
+                   static_cast<unsigned long long>(event->timestamp()),
+                   delta.x(), delta.y(),
+                   qemuClient_->supportsScroll() ? "scroll" : "buttons");
+    }
+    qemuClient_->sendMouseWheel(delta.x(), delta.y(), mouseScrollGain_);
   }
   event->accept();
 }

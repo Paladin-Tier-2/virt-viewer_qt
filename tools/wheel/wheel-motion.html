@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Wheel motion</title>
+<style>
+*{box-sizing:border-box}
+body{background:#11181c;color:#edf4f6;margin:0;font:16px/1.5 system-ui}
+main{width:min(760px,88%);margin:auto}
+aside{position:fixed;top:3vh;right:5vw;width:min(560px,90vw);border:1px solid #53656e;
+border-radius:14px;background:#10181df7;padding:20px;box-shadow:0 12px 40px #0006;pointer-events:none}
+h1{font-size:22px;margin:0}
+p{margin:4px 0 8px;color:#b8cbd3}
+article{height:88px;border-top:1px solid #43515a;font:25px/88px monospace;color:#8296a3}
+article:nth-child(5n){color:#5ce0bd;border-color:#5ce0bd}
+svg{display:block;width:100%;margin:12px 0} text{font:13px system-ui;fill:#acbfc8}
+#summary{font-variant-numeric:tabular-nums} b{color:#5ce0bd}
+</style>
+<main></main>
+<aside>
+<h1>Wheel motion</h1>
+<p>Flick the mouse wheel once. Wait two seconds between flicks.</p>
+<svg viewBox="0 0 500 170">
+<path stroke="#637480" d="M12 12V138H488" fill="none"/>
+<text x="12" y="160">0 ms</text><text x="488" y="160" text-anchor="end" id="duration"></text>
+<path id="last" stroke="#f8ae55" stroke-dasharray="4 4"/>
+<path id="curve" stroke="#5ce0bd" stroke-width="2.5" fill="none"/>
+</svg>
+<p><b>Page speed</b> · <span style="color:#f8ae55">Last browser wheel event</span></p>
+<div id="summary"></div>
+</aside>
+<script>
+const byId=id=>document.getElementById(id);
+document.querySelector("main").innerHTML=Array.from({length:2000},(_,i)=>'<article>'+String(i).padStart(4,'0')+'</article>').join('');
+history.scrollRestoration='manual';
+scrollTo(0,document.documentElement.scrollHeight/2);
+let recent=[], active=false, wheel=[], points=[], historyRows=[];
+function sample(){
+  const now=performance.now(), y=scrollY;
+  if(active){
+    points.push([now,y]);
+    if(now-wheel.at(-1)>700 && points.slice(-4).every(p=>p[1]===y)){ active=false; finish(); }
+  }
+  recent.push([now,y]);
+  while(recent.length>1&&recent[0][0]<now-80) recent.shift();
+  requestAnimationFrame(sample);
+}
+requestAnimationFrame(sample);
+addEventListener('wheel',e=>{
+  if(!e.deltaY||e.ctrlKey)return;
+  if(!active){points=recent.slice();wheel=[];active=true;}
+  wheel.push(performance.now());
+},{passive:true});
+function finish(){
+  const changes=points.filter((p,i)=>i&&p[1]!==points[i-1][1]);
+  if(!changes.length)return;
+  const start=Math.min(wheel[0],changes[0][0]), stop=changes.at(-1)[0], release=wheel.at(-1);
+  const span=Math.max(300,Math.ceil((Math.max(stop,release)-start+60)/100)*100);
+  const speeds=[];
+  let j=0;
+  for(let i=1;i<points.length;i++){
+    const [t,y]=points[i];
+    while(j+1<i&&t-points[j+1][0]>=24)j++;
+    const dt=t-points[j][0];
+    if(dt>0&&t>=start&&t<=start+span)speeds.push([t,1000*Math.abs(y-points[j][1])/dt]);
+  }
+  if(!speeds.length)return;
+  const [peakAt,peak]=speeds.reduce((a,b)=>a[1]>b[1]?a:b);
+  const x=t=>12+476*(t-start)/span;
+  byId('curve').setAttribute('d',speeds.map(([t,v],i)=>(i?'L':'M')+x(t)+' '+(138-122*v/Math.max(1,peak))).join(' '));
+  byId('last').setAttribute('d','M'+x(release)+' 12V138');
+  byId('duration').textContent=span+' ms';
+  const round=Math.round;
+  const stats={peakPxSec:round(peak),toPeakMs:round(peakAt-start),decayMs:round(Math.max(0,stop-peakAt)),
+    tailMs:round(Math.max(0,stop-release)),distancePx:round(Math.abs(changes.at(-1)[1]-points[0][1]))};
+  historyRows.push(stats);
+  const median=key=>{
+    const values=historyRows.map(row=>row[key]).sort((a,b)=>a-b);
+    const mid=Math.floor(values.length/2);
+    return values.length%2 ? values[mid] : round((values[mid-1]+values[mid])/2);
+  };
+  byId('summary').innerText='Peak '+stats.peakPxSec+' px/s · '+stats.toPeakMs+' ms to peak · '+stats.decayMs+' ms to stop\n'+
+    'Last input to stop '+stats.tailMs+' ms · '+stats.distancePx+' px travelled\n'+
+    'Median of '+historyRows.length+' flicks · '+median('toPeakMs')+' ms to peak · '+median('decayMs')+' ms decay · '+median('tailMs')+' ms tail';
+  window.lastFlick=stats;
+}
+</script>
+</html>
