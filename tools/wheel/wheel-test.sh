@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "$0")"
+cd -- "$(dirname -- "$0")/../.."
 trace=$(mktemp -d "build/physical-wheel-XXXXXX")
 printf 'Wheel capture in %s/%s\n' "$PWD" "$trace"
 VQT_WHEEL_TRACE=1 ./build/virt-viewer-qt "$@" 2>&1 |

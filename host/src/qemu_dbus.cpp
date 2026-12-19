@@ -1,6 +1,5 @@
 #include "qemu_dbus.hpp"
 #include "dbus_peer.hpp"
-#include "qemu_protocol.hpp"
 #include "scanout.hpp"
 #include "frame_trace.hpp"
 
@@ -8,24 +7,16 @@
 #include <glib-unix.h>
 #include <poll.h>
 #include <cerrno>
-#include <sys/socket.h>
-#include <unistd.h>
 
-#include <cstdio>
-#include <cstdlib>
-#include <memory>
-#include <optional>
+#include <exception>
 #include <stdexcept>
-#include <string>
 #include <utility>
-#include <vector>
 
 namespace vqt {
+
 namespace {
 
 constexpr char ListenerPath[] = "/org/qemu/Display1/Listener";
-constexpr char VmInterface[] = "org.qemu.Display1.VM";
-constexpr char ConsoleInterface[] = "org.qemu.Display1.Console";
 constexpr char ListenerInterface[] = "org.qemu.Display1.Listener";
 constexpr std::uint64_t MaxCursorBuffer = 16ULL * 1024ULL * 1024ULL;
 
@@ -67,70 +58,6 @@ constexpr char ListenerXml[] = R"xml(
 </node>
 )xml";
 
-[[noreturn]] void throwGError(const char *operation, GError *error) {
-  const std::string message =
-      error == nullptr ? "unknown GIO error" : error->message;
-  if (error != nullptr) {
-    g_error_free(error);
-  }
-  throw std::runtime_error(std::string(operation) + ": " + message);
-}
-
-GVariant *callSync(GDBusConnection *connection, const char *objectPath,
-                   const char *interfaceName, const char *methodName,
-                   GVariant *parameters, const GVariantType *replyType,
-                   GCancellable *cancel = nullptr) {
-  GError *error = nullptr;
-  GVariant *reply = g_dbus_connection_call_sync(
-      connection, nullptr, objectPath, interfaceName, methodName, parameters,
-      replyType, G_DBUS_CALL_FLAGS_NONE, 5000, cancel, &error);
-  if (reply == nullptr) {
-    throwGError(methodName, error);
-  }
-  return reply;
-}
-
-GVariant *getProperty(GDBusConnection *connection, const char *objectPath,
-                      const char *interfaceName, const char *propertyName,
-                      GCancellable *cancel) {
-  GVariant *reply =
-      callSync(connection, objectPath, "org.freedesktop.DBus.Properties", "Get",
-               g_variant_new("(ss)", interfaceName, propertyName),
-               G_VARIANT_TYPE("(v)"), cancel);
-  GVariant *boxedValue = nullptr;
-  g_variant_get(reply, "(@v)", &boxedValue);
-  g_variant_unref(reply);
-  GVariant *value = g_variant_get_variant(boxedValue);
-  g_variant_unref(boxedValue);
-  return value;
-}
-
-void callFinished(GObject *source, GAsyncResult *result, gpointer) {
-  GError *error = nullptr;
-  GVariant *reply =
-      g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
-  if (error != nullptr) {
-    g_warning("QEMU D-Bus call failed: %s", error->message);
-    g_error_free(error);
-  }
-  if (reply != nullptr) {
-    g_variant_unref(reply);
-  }
-}
-
-GSocketConnection *socketConnectionFromFd(int fd) {
-  GError *error = nullptr;
-  GSocket *socket = g_socket_new_from_fd(fd, &error);
-  if (socket == nullptr) {
-    close(fd);
-    throwGError("g_socket_new_from_fd", error);
-  }
-  GSocketConnection *connection =
-      g_socket_connection_factory_create_connection(socket);
-  g_object_unref(socket);
-  return connection;
-}
-
 wire::Bytes copyByteArray(GVariant *array) {
   gsize length = 0;
   const auto *data = static_cast<const std::uint8_t *>(
@@ -154,127 +81,6 @@ void returnInvalidArguments(GDBusMethodInvocation *invocation,
 }
 
 } // namespace
-
-QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
-  try {
-    GSocketConnection *mainStream = socketConnectionFromFd(graphicsFd.release());
-    GError *error = nullptr;
-    mainConnection_ = g_dbus_connection_new_sync(
-        G_IO_STREAM(mainStream), nullptr,
-        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT, nullptr, cancel,
-        &error);
-    g_object_unref(mainStream);
-    if (mainConnection_ == nullptr) {
-      throwGError("Opening QEMU display D-Bus connection", error);
-    }
-    g_dbus_connection_set_exit_on_close(mainConnection_, FALSE);
-
-    using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
-    VariantPtr ids(getProperty(mainConnection_, "/org/qemu/Display1/VM",
-                               VmInterface, "ConsoleIDs", cancel),
-                   &g_variant_unref);
-    if (!g_variant_is_of_type(ids.get(), G_VARIANT_TYPE("au"))) {
-      throw std::runtime_error(
-          "QEMU ConsoleIDs property has an unexpected type");
-    }
-
-    gsize consoleCount = 0;
-    const auto *consoleIds = static_cast<const guint32 *>(
-        g_variant_get_fixed_array(ids.get(), &consoleCount, sizeof(guint32)));
-    if (consoleCount == 0 || consoleIds == nullptr) {
-      throw std::runtime_error("QEMU reports no display consoles");
-    }
-    std::vector<qemu::ConsoleInfo> consoles;
-    consoles.reserve(consoleCount);
-    for (gsize index = 0; index < consoleCount; ++index) {
-      const std::string path =
-          "/org/qemu/Display1/Console_" + std::to_string(consoleIds[index]);
-      VariantPtr type(
-          getProperty(mainConnection_, path.c_str(), ConsoleInterface, "Type",
-                      cancel),
-          &g_variant_unref);
-      if (!g_variant_is_of_type(type.get(), G_VARIANT_TYPE_STRING)) {
-        throw std::runtime_error(
-            "QEMU console Type property has an unexpected type");
-      }
-      const gchar *typeName = nullptr;
-      g_variant_get(type.get(), "&s", &typeName);
-      consoles.push_back({consoleIds[index], typeName});
-    }
-    const std::optional<std::uint32_t> graphicConsole =
-        qemu::firstGraphicConsole(consoles);
-    if (!graphicConsole) {
-      throw std::runtime_error("QEMU reports no graphic display console");
-    }
-    consolePath_ =
-        "/org/qemu/Display1/Console_" + std::to_string(*graphicConsole);
-
-    VariantPtr introspection(callSync(mainConnection_, consolePath_.c_str(),
-                                      "org.freedesktop.DBus.Introspectable",
-                                      "Introspect", nullptr,
-                                      G_VARIANT_TYPE("(s)"), cancel),
-                             &g_variant_unref);
-    const gchar *introspectionXml = nullptr;
-    g_variant_get(introspection.get(), "(&s)", &introspectionXml);
-    if (!qemu::introspectionHasMethodSignature(
-            introspectionXml, ConsoleInterface, "RegisterListener", "h", "") ||
-        !qemu::introspectionHasMethodSignature(
-            introspectionXml, ConsoleInterface, "SetUIInfo", "qqiiuu", "")) {
-      throw std::runtime_error(
-          "QEMU console does not advertise the expected "
-          "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
-    }
-    supportsScroll_ = qemu::introspectionHasMethodSignature(
-        introspectionXml, "org.qemu.Display1.Mouse", "Scroll", "ii", "");
-    g_message("Connected to QEMU display D-Bus console %s",
-              consolePath_.c_str());
-
-    int sockets[2] = {-1, -1};
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-      throw std::runtime_error("socketpair(AF_UNIX) failed");
-    }
-
-    GUnixFDList *fdList = g_unix_fd_list_new();
-    const gint handle = g_unix_fd_list_append(fdList, sockets[1], &error);
-    close(sockets[1]);
-    sockets[1] = -1;
-    if (handle < 0) {
-      close(sockets[0]);
-      g_object_unref(fdList);
-      throwGError("Adding listener FD to D-Bus FD list", error);
-    }
-
-    GUnixFDList *returnedFds = nullptr;
-    GVariant *registration = g_dbus_connection_call_with_unix_fd_list_sync(
-        mainConnection_, nullptr, consolePath_.c_str(), ConsoleInterface,
-        "RegisterListener", g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT,
-        G_DBUS_CALL_FLAGS_NONE, 5000, fdList, &returnedFds, cancel, &error);
-    g_object_unref(fdList);
-    if (returnedFds != nullptr) {
-      g_object_unref(returnedFds);
-    }
-    if (registration == nullptr) {
-      close(sockets[0]);
-      throwGError("RegisterListener", error);
-    }
-    g_variant_unref(registration);
-
-    GSocketConnection *listenerStream = socketConnectionFromFd(sockets[0]);
-    listenerConnection_ = newQemuListenerPeerClient(
-        G_IO_STREAM(listenerStream), &error, cancel);
-    g_object_unref(listenerStream);
-    if (listenerConnection_ == nullptr) {
-      throwGError("Opening QEMU listener D-Bus connection", error);
-    }
-    g_dbus_connection_set_exit_on_close(listenerConnection_, FALSE);
-  } catch (...) {
-    release();
-    throw;
-  }
-}
-
-QemuDbusClient::QemuDbusClient(GDBusConnection *listenerConnection)
-    : listenerConnection_(G_DBUS_CONNECTION(g_object_ref(listenerConnection))) {}
 
 // GIO dispatches registered object callbacks on the registering thread's
 // main context. Keep processing delayed until the GUI owns the listener.
@@ -301,17 +107,6 @@ void QemuDbusClient::startListening(QemuDisplayCallbacks callbacks) {
   }
   g_dbus_connection_start_message_processing(listenerConnection_);
   g_message("Registered QEMU display listener on %s", ListenerPath);
-}
-
-QemuDbusClient::~QemuDbusClient() {
-  g_message("QEMU listener calls: Scanout=%" G_GUINT64_FORMAT
-            ", Update=%" G_GUINT64_FORMAT ", ScanoutDMABUF=%" G_GUINT64_FORMAT
-            ", UpdateDMABUF=%" G_GUINT64_FORMAT ", Disable=%" G_GUINT64_FORMAT
-            ", MouseSet=%" G_GUINT64_FORMAT ", CursorDefine=%" G_GUINT64_FORMAT,
-            softwareScanoutCalls_, softwareUpdateCalls_, dmaBufScanoutCalls_,
-            dmaBufUpdateCalls_, disableCalls_, mouseSetCalls_,
-            cursorDefineCalls_);
-  release();
 }
 
 void QemuDbusClient::replyAll(const Replies &replies, const char *error) {
@@ -429,98 +224,6 @@ void QemuDbusClient::drainRead() noexcept {
     }
   }
   completeRead(pfd.revents == POLLIN);
-}
-
-void QemuDbusClient::release() noexcept {
-  if (captureSource_) {
-    g_source_remove(captureSource_);
-    captureSource_ = 0;
-  }
-  drainRead();
-  discardQueuedUpdates("Viewer closing");
-  replyAll(deferredMethods_, "Viewer closing");
-  deferredMethods_.clear();
-  if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
-    g_dbus_connection_unregister_object(listenerConnection_,
-                                        listenerRegistration_);
-    listenerRegistration_ = 0;
-  }
-  if (listenerNode_ != nullptr) {
-    g_dbus_node_info_unref(listenerNode_);
-    listenerNode_ = nullptr;
-  }
-  if (listenerConnection_ != nullptr) {
-    g_object_unref(listenerConnection_);
-    listenerConnection_ = nullptr;
-  }
-  if (mainConnection_ != nullptr) {
-    g_object_unref(mainConnection_);
-    mainConnection_ = nullptr;
-  }
-}
-
-void QemuDbusClient::setUIInfo(std::uint32_t width, std::uint32_t height) {
-  GVariant *reply = callSync(
-      mainConnection_, consolePath_.c_str(), ConsoleInterface, "SetUIInfo",
-      g_variant_new("(qqiiuu)", 0, 0, 0, 0, width, height),
-      G_VARIANT_TYPE_UNIT);
-  g_variant_unref(reply);
-}
-
-void QemuDbusClient::sendKey(QNumber qnumber, bool pressed) {
-  callAsync("org.qemu.Display1.Keyboard", pressed ? "Press" : "Release",
-            g_variant_new("(u)", static_cast<std::uint32_t>(qnumber)));
-}
-
-void QemuDbusClient::sendMouseAbsolute(std::uint32_t x, std::uint32_t y) {
-  callAsync("org.qemu.Display1.Mouse", "SetAbsPosition",
-            g_variant_new("(uu)", x, y));
-}
-
-void QemuDbusClient::sendMouseRelative(int dx, int dy) {
-  callAsync("org.qemu.Display1.Mouse", "RelMotion",
-            g_variant_new("(ii)", dx, dy));
-}
-
-void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
-  const int dx = wheelX_.consume(x, gain, supportsScroll_);
-  const int dy = wheelY_.consume(y, gain, supportsScroll_);
-  if (!dx && !dy)
-    return;
-
-  static const bool trace = g_getenv("VQT_WHEEL_TRACE") != nullptr;
-  if (trace) {
-    const int unit = supportsScroll_ ? 1 : 120;
-    std::fprintf(stderr, "sent %" G_GINT64_FORMAT " %d %d\n",
-                 g_get_monotonic_time(), dx * unit, dy * unit);
-  }
-  if (supportsScroll_) {
-    // Qt counts up as positive. QEMU counts down as positive.
-    callAsync("org.qemu.Display1.Mouse", "Scroll", g_variant_new("(ii)", dx, -dy));
-    return;
-  }
-  const auto detents = [this](int count, unsigned positive, unsigned negative) {
-    const unsigned button = count > 0 ? positive : negative;
-    for (int i = 0; i < std::abs(count); ++i) {
-      sendMouseButton(button, true);
-      sendMouseButton(button, false);
-    }
-  };
-  detents(dy, 3, 4);
-  detents(dx, 8, 7);
-}
-
-void QemuDbusClient::sendMouseButton(std::uint32_t button, bool pressed) {
-  callAsync("org.qemu.Display1.Mouse", pressed ? "Press" : "Release",
-            g_variant_new("(u)", button));
-}
-
-void QemuDbusClient::callAsync(const char *interfaceName,
-                               const char *methodName, GVariant *parameters) {
-  g_dbus_connection_call(mainConnection_, nullptr, consolePath_.c_str(),
-                         interfaceName, methodName, parameters,
-                         G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE, -1,
-                         nullptr, callFinished, nullptr);
 }
 
 void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *,

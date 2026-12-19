@@ -7,7 +7,7 @@ single-instance lock and reads the usual viewer.ini. It may start the configured
 domain if it is stopped. Run one command at a time from this worktree.
 
 ```sh
-./wheel-test.sh
+./tools/wheel/wheel-test.sh
 ```
 
 Wheel events are forwarded immediately. Gain defaults to 1.0 and can be
