@@ -78,6 +78,7 @@ private:
     std::uint32_t fourcc = 0;
     std::uint64_t modifier = 0;
     bool y0Top = true;
+    bool firstUpdate = true;
   };
   using ScanoutBacking =
       std::variant<NoBacking, SoftwareBacking, DmaBufBacking>;
@@ -97,6 +98,7 @@ private:
   void reportDmaBufPerformance();
   void showScanoutError(const QString &message);
   void clearScanoutError();
+  void releaseSource();
   void destroyBacking();
   bool importPendingDmaBuf(QString *error);
   void scheduleResize();

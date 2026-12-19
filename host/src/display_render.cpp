@@ -176,7 +176,10 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
   if (glReady_) {
     makeCurrent();
   }
-  destroyBacking();
+  // Windows can flip the scanout for every frame. This only changes the
+  // source of the next capture. Keep painting our last completed image until
+  // the producer actually updates the new buffer.
+  releaseSource();
   backing_ = DmaBufBacking{std::move(fd), EGL_NO_IMAGE_KHR, width,    height,
                            stride,        fourcc,           modifier, y0Top};
   if (glReady_) {
@@ -190,7 +193,6 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
     }
     doneCurrent();
   }
-  update();
 }
 
 UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
@@ -219,7 +221,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
     }
     lastDmaBufUpdate_ = now;
 
-    const auto *dma = std::get_if<DmaBufBacking>(&backing_);
+    auto *dma = std::get_if<DmaBufBacking>(&backing_);
     if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || texture_ == 0) {
       const QString message =
           QStringLiteral("Cannot consume QEMU DMA-BUF update: no imported "
@@ -255,8 +257,8 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
                               ? defaultFramebufferObject()
                               : 0;
     const bool partial =
-        !damage.full && (target ? dmaBufSnapshot_.inWidget()
-                                : dmaBufSnapshot_.texture() != 0);
+        !dma->firstUpdate && !damage.full &&
+        (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
     const bool rendered = dmaBufSnapshot_.capture(
         *gl_, scanout, [this, dma] { return drawTexture(texture_, dma->y0Top); },
         partial ? QRect(damage.x, damage.y, damage.width, damage.height)
@@ -288,6 +290,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
         std::max(maxSubmissionWindowNanoseconds_, submitNanoseconds);
     ++submissionSamples_;
     if (rendered) {
+      dma->firstUpdate = false;
       ++dmaBufUpdatesRendered_;
     }
     doneCurrent();
@@ -400,6 +403,10 @@ void DisplayWidget::updateSoftware(int x, int y, int width, int height,
 void DisplayWidget::destroyBacking() {
   presenter_.reset();
   dmaBufSnapshot_.reset();
+  releaseSource();
+}
+
+void DisplayWidget::releaseSource() {
   if (texture_ != 0) {
     if (gl_ != nullptr && context() != nullptr &&
         QOpenGLContext::currentContext() == context()) {
@@ -492,8 +499,11 @@ bool DisplayWidget::importPendingDmaBuf(QString *error) {
                                "error 0x%1.")
                     .arg(QString::number(glError, 16)));
   }
-  qInfo() << "Imported QEMU DMA-BUF scanout" << dma->width << "x" << dma->height
-          << "fourcc" << dma->fourcc << "modifier" << dma->modifier;
+  if (!dmaBufImportSuccesses_) {
+    qInfo() << "Imported QEMU DMA-BUF scanout" << dma->width << "x"
+            << dma->height << "fourcc" << dma->fourcc << "modifier"
+            << dma->modifier;
+  }
   ++dmaBufImportSuccesses_;
   return true;
 }
