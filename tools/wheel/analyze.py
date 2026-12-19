@@ -54,6 +54,10 @@ def analyze(run, device=None, gain=1):
     print(f"Qt route {route}, {len(events)} samples")
     if not events:
         raise SystemExit("No Qt wheel events recorded")
+    if device and route == "scroll" and gain in (1, 2):
+        expected_pairs = [(x * gain, y * gain) for _, _, x, y in events if x or y]
+        if [(x, y) for _, x, y in sent] != expected_pairs:
+            raise SystemExit("Scroll dispatch changed the wheel sample sequence")
     for axis, idx, fine, coarse in [("vertical", 3, 11, 8), ("horizontal", 2, 12, 6)]:
         raw = [(e[0], e[idx]) for e in events if e[idx]]
         if not raw:
@@ -74,13 +78,14 @@ def analyze(run, device=None, gain=1):
         flick_summary(raw, dispatched, samples)
         if device and gain in (1, 2):
             expected = sum(v for _, v in raw) * gain
-            if device == "tablet" and idx == 2:
-                expected = 0  # QEMU virtio-tablet does not advertise REL_HWHEEL.
+            travel = sum(abs(v) for _, v in raw) * gain
+            if device in ("tablet", "mouse") and idx == 2:
+                expected = travel = 0  # Both legacy devices are vertical only.
             if expected != sum(v for _, v in samples):
                 raise SystemExit(f"{axis} distance mismatch, expected {expected}")
-            if expected and sum(abs(v) for _, v in samples) != sum(abs(v) for _, v in raw) * gain:
+            if sum(abs(v) for _, v in samples) != travel:
                 raise SystemExit(f"{axis} total travel mismatch")
-            if expected and device != "tablet" and code != fine:
+            if travel and device == "wheel" and code != fine:
                 raise SystemExit("Missing high-resolution reports")
     if device in ("tablet", "wheel"):
         tablet = next(int(row.split()[1]) for row in guest

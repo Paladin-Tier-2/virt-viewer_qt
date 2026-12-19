@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
       const QPoint delta = detents ? QPoint(0, step < 32 ? 120 : -120) :
                            step < 16 ? QPoint(0, 15) :
                            step < 32 ? QPoint(0, -15) :
-                           step < 40 ? QPoint(15, 15) : QPoint(0, 120);
+                           step < 40 ? QPoint(15, 15) : QPoint(-15, 120);
       QWheelEvent event({10,10}, {10,10}, {}, delta, Qt::NoButton,
                         Qt::NoModifier, Qt::NoScrollPhase, false);
       event.setTimestamp(g_get_monotonic_time() / 1000);

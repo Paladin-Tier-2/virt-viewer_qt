@@ -7,23 +7,18 @@ single-instance lock and reads the usual viewer.ini. It may start the configured
 domain if it is stopped. Run one command at a time from this worktree.
 
 ```sh
-VQT_WHEEL_PACE=0 ./wheel-test.sh
-VQT_WHEEL_PACE=1 ./wheel-test.sh
+./wheel-test.sh
 ```
 
-Both the wrapper and executable default to direct delivery. The normal shortcut
-still uses the installed viewer. With pacing enabled at 2× gain the legacy
-path sends the first click immediately and the second 16 ms later. This affects
-only unmodified vertical mouse clicks of ±120 with no buttons down. Other
-gains on the legacy path keep the original timing.
+Wheel events are forwarded immediately. Gain defaults to 1.0 and can be
+set with `--mouse-scroll-gain` or `mouse/scroll_gain` in viewer.ini.
+Each axis retains fractional units until the transport can represent them.
 
 On a QEMU advertising `org.qemu.Display1.Mouse.Scroll(ii)`, the viewer sends
 signed distances in 1/120 detents, with vertical sign converted to QEMU's
-positive-down convention. The optional pacing mode splits a whole click into
-four parts at nominal offsets 0, 8, 16 and 24 ms. Fast clicks share pending
-ticks. Reversals and focus, key or button transitions flush the remainder.
-Fractional input goes directly to the accumulator. Native touchpad events
-continue through the original Precision Touchpad handler.
+positive-down convention. The method indicates transport support only.
+Without it, the viewer sends button pairs for whole detents.
+Native touchpad events continue through the original Precision Touchpad handler.
 
 The script prints the capture directory under build/. Each `wheel` line
 contains the host monotonic time in microseconds, Qt source time in
@@ -54,8 +49,7 @@ mouse path even when the primary device is called a touchpad.
 Open wheel-motion.html locally in both browsers at the same zoom. It starts
 mid-page so either direction works. Make isolated flicks, leaving two seconds
 between them. A passive listener records browser wheel delivery. The chart
-estimates page speed from scroll position using a trailing window of about
-24 ms. The stop time is the last position change, relative to the final
+estimates page speed from changes in scroll position. The stop time is the last position change, relative to the final
 browser wheel event. These are browser animation samples. They cannot
 establish when the host compositor displayed each frame. Reload to reset.
 
@@ -87,17 +81,20 @@ settings.json, qt.log and guest.log in a new directory under build/.
 ```sh
 python3 tools/wheel/run.py tablet --qemu /opt/qemu-ptp/bin/qemu-system-x86_64
 python3 tools/wheel/run.py tablet
+python3 tools/wheel/run.py mouse
 python3 tools/wheel/run.py wheel
 python3 tools/wheel/run.py wheel --period 32 --detents --gain 2
-python3 tools/wheel/run.py wheel --period 32 --detents --gain 2 --pace
 python3 tools/wheel/run.py wheel --live --gain 2
 ```
 
-The default sequence mixes small vertical, diagonal and whole-click samples.
+The mouse target selects the standard USB mouse instead of the tablet.
+Both USB targets record descriptors and reports in mouse.pcap.
+The default sequence exercises both directions on both axes.
 The detent sequence reverses direction after 32 clicks. Live mode forwards
 only wheel events over a dedicated Qt window for up to 90 seconds. Scripted
 tablet and wheel runs check absolute movement and clicks on VirtIO. At 1×
-and 2× they also check net distance on each supported axis. Guest event
+and 2× the tests check net distance and total travel on each supported axis.
+The Scroll route also checks the exact sequence of dispatched pairs. Guest event
 lines contain monotonic microseconds, device index, evdev type, code and
 value. The analyzer prefers high-resolution codes 11 and 12 over their
 coarse duplicates 8 and 6.
@@ -119,8 +116,8 @@ on xHCI with a 1 ms polling interval. The tablet retains motion and button
 ownership. High-resolution delivery requires the guest to enable the HID
 resolution multiplier. Method discovery alone indicates transport support.
 Without an enhanced device, QEMU converts accumulated distances to legacy
-detents. Use the wheel target for fine input tests. The experimental USB
-descriptor and migration state differ from stock QEMU. Keep this build
+detents. Use the wheel target for fine input tests. Only the wheel-only
+device uses the enhanced descriptor and extra wheel migration state. Keep this build
 separate from saved or running production guests.
 
 

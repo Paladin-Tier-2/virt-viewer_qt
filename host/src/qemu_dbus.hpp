@@ -46,6 +46,7 @@ public:
   void sendKey(QNumber qnumber, bool pressed);
   void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
   void sendMouseRelative(int dx, int dy);
+  // D-Bus capability only. The guest negotiates HID resolution separately.
   bool supportsScroll() const noexcept { return supportsScroll_; }
   void sendMouseWheel(int x, int y, double gain);
   void sendMouseButton(std::uint32_t button, bool pressed);

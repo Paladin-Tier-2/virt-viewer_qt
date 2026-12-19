@@ -17,7 +17,6 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("device", choices=["tablet", "wheel", "mouse"])
 parser.add_argument("--qemu", type=Path, default=root.parent / "qemu-wheel/build/qemu-system-x86_64")
 parser.add_argument("--kernel", default="/boot/vmlinuz-" + os.uname().release)
-parser.add_argument("--pace", action="store_true", help="spread whole clicks over time")
 parser.add_argument("--gain", type=float, default=1.0)
 parser.add_argument("--period", type=int, default=12)
 mode = parser.add_mutually_exclusive_group()
@@ -38,7 +37,8 @@ cmd = [str(args.qemu), "-machine", "pc-q35-9.2,accel=kvm", "-cpu", "host",
        "-qmp", f"unix:{qmp},server=on,wait=off", "-kernel", args.kernel,
        "-initrd", str(build / "wheel.cpio"), "-append", "console=ttyS0 quiet panic=-1"]
 if args.device != "tablet":
-    cmd.extend(["-device", "usb-mouse,wheel-only=on" if args.device == "wheel" else "usb-mouse"])
+    options = ",wheel-only=on" if args.device == "wheel" else ""
+    cmd.extend(["-device", f"usb-mouse{options},pcap={run}/mouse.pcap"])
 if args.replay:
     # Private test socket. Never connect a replay to the user's touchpad service.
     (run / "ptp.ini").write_text(f"[native]\nsocket={run}/ptp\n")
@@ -76,13 +76,20 @@ with subprocess.Popen(cmd) as vm:
                         raise RuntimeError(message["error"])
 
             request("qmp_capabilities")
-            print(request("query-mice"), flush=True)
+            mice = request("query-mice")
+            if args.device == "mouse":
+                index = next(m["index"] for m in mice if m["name"] == "QEMU HID Mouse")
+                request("human-monitor-command", **{"command-line": f"mouse_set {index}"})
+                mice = request("query-mice")
+                if not any(m["current"] and m["index"] == index for m in mice):
+                    raise RuntimeError("USB mouse was not selected")
+            print(mice, flush=True)
             server, client = socket.socketpair()
             with server, client, (run / "qt.log").open("w") as log:
                 request("getfd", server.fileno(), fdname="wheel")
                 request("add_client", protocol="@dbus-display", fdname="wheel")
                 server.close()
-                env = dict(os.environ, VQT_WHEEL_TRACE="1", VQT_WHEEL_PACE=str(int(args.pace)))
+                env = dict(os.environ, VQT_WHEEL_TRACE="1")
                 if args.detents:
                     env["VQT_PROBE_DETENTS"] = "1"
                 if args.replay:
@@ -101,7 +108,7 @@ with subprocess.Popen(cmd) as vm:
             vm.terminate()
 
 (run / "settings.json").write_text(json.dumps({
-    "pace": args.pace, "device": args.device, "qemu": str(args.qemu), "gain": args.gain,
+    "device": args.device, "qemu": str(args.qemu), "gain": args.gain,
     "mode": "replay" if args.replay else "live" if args.live else "detents" if args.detents else "mixed",
     "period": None if args.live or args.replay else args.period,
 }, indent=2))

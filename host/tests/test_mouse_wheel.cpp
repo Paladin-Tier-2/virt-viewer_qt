@@ -2,20 +2,6 @@
 #include "test_support.hpp"
 
 int main() {
-  vqt::WheelPulse pulse;
-  CHECK(pulse.start(120, true) == 30);
-  CHECK(pulse.tick() == 30);
-  CHECK(pulse.start(120, true) == 30);
-  CHECK(pulse.tick() == 60);
-  CHECK(pulse.tick() == 60);
-  CHECK(pulse.reverses(-120));
-  CHECK(pulse.drain() == 30);
-  CHECK(pulse.empty());
-  CHECK(pulse.start(-120, false) == -60);
-  CHECK(pulse.tick() == -60);
-  CHECK(pulse.empty());
-  CHECK(pulse.drain() == 0);
-
   vqt::MouseWheelAccumulator fine;
   CHECK(fine.consume(15, 1.0, true) == 15);
   CHECK(fine.consume(-15, 1.5, true) == -22);
