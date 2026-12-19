@@ -56,7 +56,23 @@ DisplayWidget::DisplayWidget(QWidget *parent)
       renderer_(std::make_unique<FullscreenTextureRenderer>()), presenter_(*this) {
   setFocusPolicy(Qt::StrongFocus);
   setMouseTracking(true);
-  setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+  if (qEnvironmentVariable("VQT_DIRECT_CAPTURE") != "0")
+    setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+  connect(this, &QOpenGLWidget::resized, this, [this] {
+    framebufferSize_ = size() * devicePixelRatioF();
+  });
+  connect(this, &QOpenGLWidget::aboutToResize, this, [this] {
+    framebufferSize_ = {};
+    if (!dmaBufSnapshot_.inWidget())
+      return;
+    makeCurrent();
+    if (QOpenGLContext::currentContext() != context() ||
+        !dmaBufSnapshot_.preserveWidget(*gl_)) {
+      dmaBufSnapshot_.reset();
+      qWarning() << "Could not preserve the display before resizing";
+    }
+    doneCurrent();
+  });
   scanoutError_ = new QLabel(this);
   scanoutError_->setAlignment(Qt::AlignCenter);
   scanoutError_->setWordWrap(true);
@@ -174,6 +190,7 @@ void DisplayWidget::clearScanoutError() { scanoutError_->hide(); }
 void DisplayWidget::initializeGL() {
   gl_ = context()->functions();
   gl_->initializeOpenGLFunctions();
+  framebufferSize_ = {};
   presenter_.reset();
   dmaBufSnapshot_.reset();
 
@@ -230,7 +247,7 @@ void DisplayWidget::paintGL() {
       isSoftware ? texture_ : (dma != nullptr ? dmaBufSnapshot_.texture() : 0);
 
   // The Qt repaint path must never sample QEMU's shared DMA-BUF.
-  if (!drawTexture(presentTexture, true)) {
+  if (!dmaBufSnapshot_.inWidget() && !drawTexture(presentTexture, true)) {
     return;
   }
   ++paintedFrames_;
@@ -582,12 +599,20 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       throw std::runtime_error(message.toStdString());
     }
     const std::clock_t cpuStart = std::clock();
-    const bool partial = !damage.full && dmaBufSnapshot_.texture() != 0;
+    const QSize scanout(static_cast<int>(dma->width), static_cast<int>(dma->height));
+    // At 1:1 physical resolution Qt's retained color buffer can itself be
+    // the snapshot. No repaint may read the DMA-BUF after the fence reply.
+    const bool exact = framebufferSize_ == scanout;
+    const GLuint target = exact && updateBehavior() == PartialUpdate
+                              ? defaultFramebufferObject()
+                              : 0;
+    const bool partial =
+        !damage.full && (target ? dmaBufSnapshot_.inWidget()
+                                : dmaBufSnapshot_.texture() != 0);
     const bool rendered = dmaBufSnapshot_.capture(
-        *gl_, QSize(static_cast<int>(dma->width), static_cast<int>(dma->height)),
-        [this, dma] { return drawTexture(texture_, dma->y0Top); },
+        *gl_, scanout, [this, dma] { return drawTexture(texture_, dma->y0Top); },
         partial ? QRect(damage.x, damage.y, damage.width, damage.height)
-                : QRect());
+                : QRect(), target);
     const std::clock_t cpuEnd = std::clock();
     if (cpuStart != static_cast<std::clock_t>(-1) &&
         cpuEnd != static_cast<std::clock_t>(-1) && cpuEnd >= cpuStart) {
@@ -626,7 +651,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       throw std::runtime_error(message.toStdString());
     }
 
-    traceFrame(damage.id, "captured", bool(fence));
+    traceFrame(damage.id, "captured", bool(fence), target != 0);
     presenter_.captured(damage.id, partial);
   };
 

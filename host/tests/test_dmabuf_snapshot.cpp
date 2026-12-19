@@ -128,21 +128,60 @@ int main(int argc, char **argv) {
   }
   gl->glDisable(GL_SCISSOR_TEST);
   gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, inspection);
-  for (int y = 0; y < 8; ++y) {
-    for (int x = 0; x < 8; ++x) {
-      std::array<GLubyte, 4> actual{};
-      gl->glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
-      const bool changed = x >= 2 && x < 5 && y >= 6;
-      if (actual != (changed ? std::array<GLubyte,4>{0,255,0,255} : pixel)) {
-        return fail("Damage corrupted an unchanged pixel or missed a changed one");
+  const auto matchesDamage = [&] {
+    using Pixel = std::array<GLubyte, 4>;
+    std::array<Pixel, 64> pixels{};
+    gl->glReadPixels(0, 0, 8, 8, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for (int y = 0; y < 8; ++y) {
+      for (int x = 0; x < 8; ++x) {
+        const bool changed = x >= 2 && x < 5 && y >= 6;
+        if (pixels[8 * y + x] != (changed ? Pixel{0, 255, 0, 255} : pixel))
+          return false;
       }
     }
-  }
+    return true;
+  };
+  if (!matchesDamage())
+    return fail("Damage corrupted an unchanged pixel or missed a changed one");
   gl->glDeleteFramebuffers(1, &inspection);
   if (pixel != std::array<GLubyte, 4>{255, 0, 0, 255}) {
     return fail("Producer mutation changed the retained snapshot");
   }
 
+  // At native size the widget FBO is the retained image. Switching targets
+  // must initialize every pixel, even on a small first damage hint.
+  QOpenGLFramebufferObject widget(QSize(8, 8));
+  const auto solid = [&](float red, float green) {
+    gl->glClearColor(red, green, 0, 1);
+    gl->glClear(GL_COLOR_BUFFER_BIT);
+    return true;
+  };
+  if (!widget.bind() ||
+      !snapshot.capture(*gl, widget.size(), [&] { return solid(1, 0); },
+                        QRect(0, 0, 1, 1), widget.handle()) ||
+      !snapshot.inWidget() || snapshot.texture() ||
+      !snapshot.capture(*gl, widget.size(), [&] { return solid(0, 1); },
+                        QRect(2, 0, 3, 2), widget.handle())) {
+    return fail("Direct capture failed");
+  }
+  if (!snapshot.preserveWidget(*gl) || snapshot.inWidget() ||
+      !snapshot.texture()) {
+    return fail("Could not preserve the old widget FBO");
+  }
+  solid(0, 0); // Simulate Qt discarding its old framebuffer on resize.
+  gl->glGenFramebuffers(1, &inspection);
+  gl->glBindFramebuffer(GL_READ_FRAMEBUFFER, inspection);
+  gl->glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, snapshot.texture(), 0);
+  if (!matchesDamage())
+    return fail("Preserved widget damage differed from the private snapshot");
+  gl->glDeleteFramebuffers(1, &inspection);
+  if (!source.bind() || snapshot.capture(*gl, widget.size(),
+                                         [&] { return solid(1, 0); }, {},
+                                         widget.handle()) ||
+      snapshot.inWidget()) {
+    return fail("Direct capture used the wrong framebuffer");
+  }
   if (snapshot.capture(*gl, QSize(8, 8), [] { return false; }) ||
       snapshot.texture() != 0) {
     return fail("Failed capture exposed an invalid frame");

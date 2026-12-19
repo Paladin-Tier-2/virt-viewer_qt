@@ -118,6 +118,7 @@ private:
   ScanoutBacking backing_ = NoBacking{};
   GLuint texture_ = 0;
   DmaBufSnapshot dmaBufSnapshot_;
+  QSize framebufferSize_;
   FrameFence frameFence_;
   FramePresenter presenter_;
   std::uint64_t exportedFences_ = 0;

@@ -1,5 +1,7 @@
 #include "dmabuf_snapshot.hpp"
 
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
 #include <array>
 
 namespace vqt {
@@ -37,25 +39,31 @@ struct FramebufferState {
 } // namespace
 
 bool DmaBufSnapshot::capture(QOpenGLFunctions &gl, const QSize &size,
-                             const std::function<bool()> &draw, const QRect &damage) {
-  const bool partial = ready_ && framebuffer_->size() == size &&
+                             const std::function<bool()> &draw,
+                             const QRect &damage, GLuint target) {
+  const bool partial = size_ == size && widgetFbo_ == target &&
                        damage.isValid() && QRect(QPoint(), size).contains(damage);
-  ready_ = false;
-  if (size.isEmpty() || !draw) {
+  size_ = {};
+  widgetFbo_ = 0;
+  if (size.isEmpty() || !draw)
     return false;
-  }
 
   FramebufferState previous(gl);
-  if (!framebuffer_ || framebuffer_->size() != size) {
-    QOpenGLFramebufferObjectFormat format;
-    format.setInternalTextureFormat(GL_RGBA8);
-    format.setSamples(0);
-    framebuffer_ =
-        std::make_unique<QOpenGLFramebufferObject>(size, format);
-  }
-  if (!framebuffer_->isValid() || !framebuffer_->bind()) {
-    reset();
-    return false;
+  if (target) {
+    if (static_cast<GLuint>(previous.draw) != target)
+      return false;
+    framebuffer_.reset();
+  } else {
+    if (!framebuffer_ || framebuffer_->size() != size) {
+      QOpenGLFramebufferObjectFormat format;
+      format.setInternalTextureFormat(GL_RGBA8);
+      format.setSamples(0);
+      framebuffer_ = std::make_unique<QOpenGLFramebufferObject>(size, format);
+    }
+    if (!framebuffer_->isValid() || !framebuffer_->bind()) {
+      reset();
+      return false;
+    }
   }
 
   gl.glViewport(0, 0, size.width(), size.height());
@@ -69,16 +77,37 @@ bool DmaBufSnapshot::capture(QOpenGLFunctions &gl, const QSize &size,
   }
   const bool drawn = draw();
   const GLenum error = gl.glGetError();
-  ready_ = drawn && error == GL_NO_ERROR;
-  return ready_;
+  if (!drawn || error != GL_NO_ERROR)
+    return false;
+  size_ = size;
+  widgetFbo_ = target;
+  return true;
+}
+
+bool DmaBufSnapshot::preserveWidget(QOpenGLFunctions &gl) {
+  if (!widgetFbo_)
+    return true;
+
+  // Qt is about to replace its FBO. Retain the last complete image even if
+  // the guest stays idle throughout a resize or screen scale transition.
+  const GLuint source = widgetFbo_;
+  const QSize size = size_;
+  return capture(gl, size, [&] {
+    gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+    QOpenGLContext::currentContext()->extraFunctions()->glBlitFramebuffer(
+        0, 0, size.width(), size.height(), 0, 0, size.width(), size.height(),
+        GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    return true;
+  });
 }
 
 GLuint DmaBufSnapshot::texture() const noexcept {
-  return ready_ && framebuffer_ ? framebuffer_->texture() : 0;
+  return !size_.isEmpty() && framebuffer_ ? framebuffer_->texture() : 0;
 }
 
 void DmaBufSnapshot::reset() noexcept {
-  ready_ = false;
+  size_ = {};
+  widgetFbo_ = 0;
   framebuffer_.reset();
 }
 

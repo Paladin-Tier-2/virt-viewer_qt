@@ -12,16 +12,21 @@ namespace vqt {
 
 class DmaBufSnapshot final {
 public:
-  // Capture into a private, GPU-resident texture while the producer is blocked.
+  // A nonzero target is the current, preserved Qt widget FBO at scanout size.
+  // Otherwise retain a private texture for scaled or transient surfaces.
   // The caller must complete GPU reads before acknowledging the producer.
   bool capture(QOpenGLFunctions &gl, const QSize &size,
-               const std::function<bool()> &draw, const QRect &damage = {});
+               const std::function<bool()> &draw, const QRect &damage = {},
+               GLuint target = 0);
+  bool inWidget() const noexcept { return widgetFbo_ != 0; }
+  bool preserveWidget(QOpenGLFunctions &gl);
   GLuint texture() const noexcept;
   void reset() noexcept;
 
 private:
   std::unique_ptr<QOpenGLFramebufferObject> framebuffer_;
-  bool ready_ = false;
+  GLuint widgetFbo_ = 0;
+  QSize size_;
 };
 
 } // namespace vqt
