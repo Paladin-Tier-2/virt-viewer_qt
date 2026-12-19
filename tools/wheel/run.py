@@ -17,6 +17,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("device", choices=["tablet", "wheel", "mouse"])
 parser.add_argument("--qemu", type=Path, default=root.parent / "qemu-wheel/build/qemu-system-x86_64")
 parser.add_argument("--kernel", default="/boot/vmlinuz-" + os.uname().release)
+parser.add_argument("--pace", action="store_true", help="spread whole clicks over time")
 parser.add_argument("--gain", type=float, default=1.0)
 parser.add_argument("--period", type=int, default=12)
 mode = parser.add_mutually_exclusive_group()
@@ -75,7 +76,7 @@ with subprocess.Popen(cmd) as vm:
                 request("getfd", server.fileno(), fdname="wheel")
                 request("add_client", protocol="@dbus-display", fdname="wheel")
                 server.close()
-                env = dict(os.environ, VQT_WHEEL_TRACE="1")
+                env = dict(os.environ, VQT_WHEEL_TRACE="1", VQT_WHEEL_PACE=str(int(args.pace)))
                 if args.detents:
                     env["VQT_PROBE_DETENTS"] = "1"
                 if not args.live:
@@ -91,7 +92,7 @@ with subprocess.Popen(cmd) as vm:
             vm.terminate()
 
 (run / "settings.json").write_text(json.dumps({
-    "device": args.device, "qemu": str(args.qemu), "gain": args.gain,
+    "pace": args.pace, "device": args.device, "qemu": str(args.qemu), "gain": args.gain,
     "mode": "live" if args.live else "detents" if args.detents else "mixed",
     "period": None if args.live else args.period,
 }, indent=2))

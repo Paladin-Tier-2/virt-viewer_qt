@@ -63,6 +63,14 @@ DisplayWidget::DisplayWidget(QWidget *parent)
                      "padding: 20px; }"));
   scanoutError_->setGeometry(rect());
   scanoutError_->hide();
+  wheelTimer_.setTimerType(Qt::PreciseTimer);
+  connect(&wheelTimer_, &QTimer::timeout, this, [this] {
+    const int y = wheelPulse_.tick();
+    if (wheelPulse_.empty())
+      wheelTimer_.stop();
+    if (qemuClient_ && y)
+      qemuClient_->sendMouseWheel(0, y, mouseScrollGain_);
+  });
   resizeTimer_.setSingleShot(true);
   resizeTimer_.setInterval(120);
   connect(&resizeTimer_, &QTimer::timeout, this, &DisplayWidget::submitUIInfo);
@@ -150,6 +158,8 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
 }
 
 void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
+  wheelTimer_.stop();
+  wheelPulse_.drain();
   qemuClient_ = client;
   scheduleResize();
 }
@@ -352,6 +362,13 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
   event->accept();
 }
 
+void DisplayWidget::flushMouseWheel() {
+  wheelTimer_.stop();
+  const int y = wheelPulse_.drain();
+  if (qemuClient_ && y)
+    qemuClient_->sendMouseWheel(0, y, mouseScrollGain_);
+}
+
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
   if (ptpInput_ && ptpInput_->wheel(event)) {
     event->accept();
@@ -385,6 +402,23 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
                    delta.x(), delta.y(),
                    qemuClient_->supportsScroll() ? "scroll" : "buttons");
     }
+    static const bool pace = qEnvironmentVariableIntValue("VQT_WHEEL_PACE") == 1;
+    const bool fine = qemuClient_->supportsScroll();
+    const bool singleClick =
+        delta.x() == 0 && (delta.y() == 120 || delta.y() == -120);
+    // On the button path only separate the existing pair at double gain.
+    // Fractional clicks would otherwise delay the first whole detent.
+    const bool split = pace && singleClick &&
+                       event->modifiers() == Qt::NoModifier &&
+                       event->buttons() == Qt::NoButton &&
+                       (fine || mouseScrollGain_ == 2.0);
+    if (!wheelPulse_.empty() && (!split || wheelPulse_.reverses(delta.y())))
+      flushMouseWheel();
+    if (split) {
+      delta.setY(wheelPulse_.start(delta.y(), fine));
+      if (!wheelTimer_.isActive())
+        wheelTimer_.start(fine ? 8 : 16);
+    }
     qemuClient_->sendMouseWheel(delta.x(), delta.y(), mouseScrollGain_);
   }
   event->accept();
@@ -412,6 +446,21 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 }
 
 bool DisplayWidget::event(QEvent *event) {
+  // Finish the old gesture before a focus, button or modifier transition.
+  if (!wheelPulse_.empty()) {
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease:
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::FocusOut:
+    case QEvent::Leave:
+      flushMouseWheel();
+      break;
+    default:
+      break;
+    }
+  }
   if (event->type() == QEvent::NativeGesture && ptpInput_ &&
       ptpInput_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
     event->accept();

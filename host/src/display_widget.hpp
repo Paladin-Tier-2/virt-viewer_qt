@@ -101,6 +101,7 @@ private:
   void scheduleResize();
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
+  void flushMouseWheel();
   void sendWheelButton(std::uint32_t button);
   static std::optional<QImage::Format>
   softwareImageFormat(std::uint32_t pixmanFormat);
@@ -126,6 +127,8 @@ private:
   PressedKeySet pressedKeys_;
   QPoint touchpadWheelRemainder_;
   double mouseScrollGain_ = 1.0;
+  WheelPulse wheelPulse_;
+  QTimer wheelTimer_;
   QTimer resizeTimer_;
   std::function<void()> fullscreenToggleHandler_;
   QLabel *scanoutError_ = nullptr;
