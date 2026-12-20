@@ -29,6 +29,15 @@ ctest --test-dir build --output-on-failure
 cmake --install build --prefix "$HOME/.local"
 ```
 
+The installed desktop entry launches the viewer directly. When a local
+domain requests `x-venus-server-fdset`, the viewer starts it paused, hands
+the render server socket to QEMU and resumes it. Use the viewer for cold
+boots so the socket is ready before the guest initializes its GPU.
+This path requires GLib 2.68+, libvirt-qemu with FD passing, util-linux
+`setpriv` and `/usr/libexec/virgl_render_server`. The renderer uses the
+system Vulkan manifest selected by the domain's `VK_DRIVER_FILES`.
+Connections to running guests reuse the existing renderer.
+
 ## VM configuration
 
 The viewer connects to an existing libvirt domain. Shut down the VM before
