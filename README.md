@@ -132,25 +132,66 @@ cannot be opened due to permissions, run it with elevated privileges. For
 automatic startup, configure a scheduled task to run the agent at user logon.
 Copy the executable to a permanent location before creating the task.
 
-## QEMU requirements
+## Graphics stack submodules
 
-The viewer works with standard QEMU builds that support the D-Bus display interface.
+The full accelerated display and input stack is consolidated at the repository
+root as independent Git submodules, each pinned to the verified production
+commit and preserving its own branches, build directory, and upstream remotes:
 
-For native Precision Touchpad input, build QEMU with [qemu-usb-ptp](https://github.com/Paladin-Tier-2/qemu-usb-ptp/tree/32167982282e90376792a38e41960d3e99846d9a) - The project contains the USB device implementation, installation instructions and libvirt configuration tools.
+| Submodule | Branch | Role |
+|---|---|---|
+| `qemu/` | `baseline/dbus-refresh-8ms` | Custom QEMU with Venus, DMABUF3, 8 ms D-Bus refresh, high-res wheel, and integrated PTP device |
+| `yttrium-virtio-gpu/` | `yttrium-wddm2` | Windows WDDM kernel-mode driver (`viogpu3d.sys`) with refresh-rate support through 240 Hz |
+| `virtio-win-mesa/` | `yttrium-experimental` | Windows Direct3D 10/11 user-mode driver (`viogpu_d3d10.dll`); see `virtio-win-mesa/src/gallium/winsys/yttrium/gdi/BUILDING.md` |
+| `qemu-usb-ptp/` | `main` | Authoritative source for the native USB Precision Touchpad device, descriptor generator, tests, and libvirt XML helper |
 
-The project is included as a submodule in `qemu-usb-ptp/`. If you cloned
-without `--recurse-submodules`, run:
+If you cloned without `--recurse-submodules`, initialize the top-level
+submodules with:
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init
 ```
 
-Follow the submodule's README to build QEMU and prepare the libvirt domain XML.
-Use the path to your compiled QEMU binary when running the XML preparation
-script (`--emulator`). Once the VM is configured, launch the viewer with
-`--ptp-native` or set `touchpad=native` in `viewer.ini` as shown above.
-Native touchpad input uses the built-in Windows Precision Touchpad driver and
-does not require the clipboard agent.
+Each submodule remains independently buildable and pushable to its own fork or
+upstream remote. Keep VM disks and headless test harnesses in the separate
+`virt-viewer-test` workspace outside this repository.
+
+### `qemu-usb-ptp` and QEMU PTP synchronization
+
+`qemu-usb-ptp/` is the **authoritative source** for the native Precision
+Touchpad implementation (`src/dev-ptp.c`, `src/ptp-protocol.h`), HID descriptor
+generator (`tools/hid_descriptor.py`), installer (`tools/install_qemu_ptp.py`),
+libvirt helper (`tools/prepare_native_ptp_xml.py`), and unit tests.
+
+`qemu/` carries an integrated copy in
+`qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` so the production
+QEMU build includes `-device usb-ptp` out of the box. To prevent maintenance
+drift:
+
+1. Never edit `qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` directly.
+2. Make and test all PTP device or protocol changes in `qemu-usb-ptp/`:
+   ```sh
+   python3 -m unittest discover -s qemu-usb-ptp/tools -v
+   ```
+3. Commit and push `qemu-usb-ptp/`, then sync the updated files into `qemu/`:
+   ```sh
+   python3 qemu-usb-ptp/tools/install_qemu_ptp.py qemu
+   ```
+4. Commit the synced update in `qemu/` and bump both submodule pointers in
+   `virt-viewer_qt`.
+
+## QEMU requirements
+
+The viewer works with standard QEMU builds that support the D-Bus display
+interface. For the full accelerated stack (Venus, DMABUF3, 8 ms D-Bus refresh,
+and native Precision Touchpad), build from the `qemu/` submodule or follow
+`qemu-usb-ptp/README.md` when patching another QEMU tree.
+
+Use the path to your compiled QEMU binary when running
+`qemu-usb-ptp/tools/prepare_native_ptp_xml.py --emulator`. Once the VM is
+configured, launch the viewer with `--ptp-native` or set `touchpad=native` in
+`viewer.ini` as shown above. Native touchpad input uses the built-in Windows
+Precision Touchpad driver and does not require the clipboard agent.
 
 ### Optional display refresh patch
 

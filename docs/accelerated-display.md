@@ -2,9 +2,16 @@
 
 ## Reference configuration
 
-The tested combination is viewer `c88278f`, [QEMU
-`e67bc30`](https://github.com/Paladin-Tier-2/qemu/commit/e67bc30df6a545a5c00b8759495457c6c1038d8f)
-and [Yttrium 100.2026.11.1](https://github.com/arehnman/yttrium-virtio-gpu/releases/tag/yttrium-experimental-2026-11-02).
+The consolidated graphics stack is tracked via root Git submodules in this
+repository:
+
+- `qemu/` (`baseline/dbus-refresh-8ms` at [`e67bc30`](https://github.com/Paladin-Tier-2/qemu/commit/e67bc30df6a545a5c00b8759495457c6c1038d8f))
+- `yttrium-virtio-gpu/` (`yttrium-wddm2` at [`e1372943`](https://github.com/Paladin-Tier-2/yttrium-virtio-gpu/commit/e1372943c2c0121df7c755c1c1a48a60ff7c295f), 240 Hz WDDM KMD)
+- `virtio-win-mesa/` (`yttrium-experimental` at [`e9c9d0e6`](https://github.com/Paladin-Tier-2/virtio-win-mesa/commit/e9c9d0e66b45435819625cfd4fe72ee956f3681e), Direct3D 10/11 UMD with sliding-window vertex upload fix, packaged as driver `100.2026.11.5`)
+- `qemu-usb-ptp/` (`main` at [`3216798`](https://github.com/Paladin-Tier-2/qemu-usb-ptp/commit/32167982282e90376792a38e41960d3e99846d9a), authoritative PTP source)
+
+The initial 60 Hz lab comparison below measured viewer `c88278f`, QEMU
+`e67bc30` and baseline [Yttrium 100.2026.11.1](https://github.com/arehnman/yttrium-virtio-gpu/releases/tag/yttrium-experimental-2026-11-02).
 Windows 10 x64 build 19045 ran on 2 vCPUs and 4 GiB. A private disk and
 firmware copy kept test signing and the prototype driver confined to the lab.
 

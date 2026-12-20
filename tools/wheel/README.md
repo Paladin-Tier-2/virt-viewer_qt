@@ -55,13 +55,13 @@ establish when the host compositor displayed each frame. Reload to reset.
 
 ## Exercise both transports without a Windows disk
 
-Use the sibling qemu checkout on baseline/dbus-refresh-8ms. Build from
-the viewer worktree with the normal viewer and QEMU dependencies available.
+Use the `qemu/` submodule on `baseline/dbus-refresh-8ms`. Build from
+the viewer checkout with the normal viewer and QEMU dependencies available.
 
 ```sh
-mkdir -p ../qemu/build
+mkdir -p qemu/build
 (
-  cd ../qemu/build
+  cd qemu/build
   ../configure --prefix="$PWD/install" --target-list=x86_64-softmmu \
       --enable-kvm --enable-dbus-display --enable-opengl --enable-virglrenderer \
       --enable-spice --disable-werror --disable-docs --disable-debug-info
