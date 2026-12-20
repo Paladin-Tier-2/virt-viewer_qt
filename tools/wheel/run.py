@@ -15,7 +15,7 @@ root = Path(__file__).resolve().parents[2]
 build = root / "build"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("device", choices=["tablet", "wheel", "mouse"])
-parser.add_argument("--qemu", type=Path, default=root.parent / "qemu-refresh/build/qemu-system-x86_64")
+parser.add_argument("--qemu", type=Path, default=root.parent / "qemu/build/qemu-system-x86_64")
 parser.add_argument("--kernel", default="/boot/vmlinuz-" + os.uname().release)
 parser.add_argument("--gain", type=float, default=1.0)
 parser.add_argument("--period", type=int, default=12)
