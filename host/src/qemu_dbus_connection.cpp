@@ -1,6 +1,6 @@
 #include "qemu_dbus.hpp"
 #include "dbus_peer.hpp"
-#include "qemu_protocol.hpp"
+#include "frame_trace.hpp"
 
 #include <gio/gunixfdlist.h>
 #include <sys/socket.h>
@@ -133,6 +133,7 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
           "QEMU console does not advertise the expected "
           "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
     }
+    uiInfoApi_ = qemu::uiInfoApi(introspectionXml);
     supportsScroll_ = qemu::introspectionHasMethodSignature(
         introspectionXml, "org.qemu.Display1.Mouse", "Scroll", "ii", "");
     g_message("Connected to QEMU display D-Bus console %s",
@@ -224,12 +225,29 @@ void QemuDbusClient::release() noexcept {
   }
 }
 
-void QemuDbusClient::setUIInfo(std::uint32_t width, std::uint32_t height) {
-  GVariant *reply = callSync(
-      mainConnection_, consolePath_.c_str(), ConsoleInterface, "SetUIInfo",
-      g_variant_new("(qqiiuu)", 0, 0, 0, 0, width, height),
-      G_VARIANT_TYPE_UNIT);
-  g_variant_unref(reply);
+void QemuDbusClient::setUIInfo(std::uint32_t width, std::uint32_t height,
+                                std::uint32_t refreshMilliHz) {
+  // QEMU may be synchronously registering a buffer on the listener
+  // connection. Do not block the GUI thread waiting on the other connection.
+  if (refreshMilliHz && uiInfoApi_ == qemu::UiInfoApi::Apply) {
+    GVariantDict info;
+    g_variant_dict_init(&info, nullptr);
+    g_variant_dict_insert(&info, "width", "u", width);
+    g_variant_dict_insert(&info, "height", "u", height);
+    g_variant_dict_insert(&info, "refresh_rate", "u", refreshMilliHz);
+    traceFrame(0, "ui-apply", refreshMilliHz);
+    callAsync("org.qemu.Display1.UIInfo", "Apply",
+              g_variant_new("(@a{sv})", g_variant_dict_end(&info)));
+  } else if (refreshMilliHz && uiInfoApi_ == qemu::UiInfoApi::SetUIInfo2) {
+    traceFrame(0, "ui-info2", refreshMilliHz);
+    callAsync(ConsoleInterface, "SetUIInfo2",
+              g_variant_new("(qqiiuuu)", 0, 0, 0, 0, width, height,
+                            refreshMilliHz));
+  } else {
+    traceFrame(0, "ui-legacy", width, height);
+    callAsync(ConsoleInterface, "SetUIInfo",
+              g_variant_new("(qqiiuu)", 0, 0, 0, 0, width, height));
+  }
 }
 
 } // namespace vqt

@@ -7,6 +7,10 @@
 
 namespace vqt::qemu {
 
+enum class UiInfoApi { Legacy, SetUIInfo2, Apply };
+
+UiInfoApi uiInfoApi(const char *xml);
+
 struct ConsoleInfo {
   std::uint32_t id;
   std::string type;

@@ -6,6 +6,7 @@
 #include <QOpenGLContext>
 #include <QPixmap>
 #include <QResizeEvent>
+#include <QScreen>
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,7 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
 
 void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
   qemuClient_ = client;
+  lastUiWidth_ = lastUiHeight_ = lastRefreshMilliHz_ = 0;
   scheduleResize();
 }
 
@@ -200,18 +202,31 @@ void DisplayWidget::submitUIInfo() {
       std::lround(static_cast<double>(width()) * devicePixelRatioF()));
   const auto physicalHeight = static_cast<std::uint32_t>(
       std::lround(static_cast<double>(height()) * devicePixelRatioF()));
+  const auto requested = qgetenv("VQT_REFRESH_HZ").trimmed();
+  std::uint32_t rate = 0;
+  if (!requested.isEmpty()) {
+    double hz = requested.toDouble();
+    if (requested == "auto" && screen()) {
+      QObject::disconnect(refreshChanged_);
+      refreshChanged_ = connect(screen(), &QScreen::refreshRateChanged, this,
+                                &DisplayWidget::scheduleResize);
+      hz = screen()->refreshRate();
+    }
+    if (std::isfinite(hz) && hz >= 1.0 && hz <= 1000.0)
+      rate = static_cast<std::uint32_t>(std::lround(hz * 1000.0));
+    else
+      qWarning() << "Ignoring invalid VQT_REFRESH_HZ" << requested;
+  }
   if (physicalWidth < 64 || physicalHeight < 64 ||
-      (physicalWidth == lastUiWidth_ && physicalHeight == lastUiHeight_)) {
+      (physicalWidth == lastUiWidth_ && physicalHeight == lastUiHeight_ &&
+       rate == lastRefreshMilliHz_)) {
     return;
   }
 
-  try {
-    qemuClient_->setUIInfo(physicalWidth, physicalHeight);
-    lastUiWidth_ = physicalWidth;
-    lastUiHeight_ = physicalHeight;
-  } catch (const std::exception &error) {
-    qWarning() << "Could not set QEMU display size:" << error.what();
-  }
+  qemuClient_->setUIInfo(physicalWidth, physicalHeight, rate);
+  lastUiWidth_ = physicalWidth;
+  lastUiHeight_ = physicalHeight;
+  lastRefreshMilliHz_ = rate;
 }
 
 } // namespace vqt

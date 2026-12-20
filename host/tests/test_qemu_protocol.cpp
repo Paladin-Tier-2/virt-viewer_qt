@@ -19,6 +19,29 @@ void testDoesNotSelectWhenNoGraphicConsoleExists() {
   CHECK(!vqt::qemu::firstGraphicConsole(consoles));
 }
 
+void testUiInfoNegotiation() {
+  using namespace vqt::qemu;
+  const std::string prototype = R"xml(
+    <interface name="org.qemu.Display1.Console">
+      <method name="SetUIInfo2">
+        <arg type="q"/><arg type="q"/><arg type="i"/><arg type="i"/>
+        <arg type="u"/><arg type="u"/><arg type="u"/>
+      </method>
+    </interface>)xml";
+  const std::string apply = R"xml(
+    <interface name="org.qemu.Display1.UIInfo">
+      <method name="Apply"><arg type="a{sv}"/></method>
+    </interface>)xml";
+  CHECK(uiInfoApi("<node/>") == UiInfoApi::Legacy);
+  CHECK(uiInfoApi(("<node>" + prototype + "</node>").c_str()) ==
+        UiInfoApi::SetUIInfo2);
+  CHECK(uiInfoApi(("<node>" + prototype + apply + "</node>").c_str()) ==
+        UiInfoApi::Apply);
+  CHECK(uiInfoApi("<node><interface name='org.qemu.Display1.UIInfo'>"
+                  "<method name='Apply'><arg type='u'/></method>"
+                  "</interface></node>") == UiInfoApi::Legacy);
+}
+
 void testChecksCompleteMethodSignatures() {
   constexpr char introspection[] = R"xml(
 <node>
@@ -68,6 +91,7 @@ int main() {
     testSelectsFirstGraphicConsole();
     testDoesNotSelectWhenNoGraphicConsoleExists();
     testChecksCompleteMethodSignatures();
+    testUiInfoNegotiation();
     return EXIT_SUCCESS;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

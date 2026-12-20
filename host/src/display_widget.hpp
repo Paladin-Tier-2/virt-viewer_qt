@@ -128,6 +128,8 @@ private:
   std::uint32_t guestHeight_ = 0;
   std::uint32_t lastUiWidth_ = 0;
   std::uint32_t lastUiHeight_ = 0;
+  std::uint32_t lastRefreshMilliHz_ = 0;
+  QMetaObject::Connection refreshChanged_;
   PressedKeySet pressedKeys_;
   QPoint touchpadWheelRemainder_;
   double mouseScrollGain_ = 1.0;

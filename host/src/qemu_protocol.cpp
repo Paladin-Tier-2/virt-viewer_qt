@@ -58,4 +58,14 @@ bool introspectionHasMethodSignature(const char *xml, const char *interfaceName,
   return matches;
 }
 
+UiInfoApi uiInfoApi(const char *xml) {
+  if (introspectionHasMethodSignature(xml, "org.qemu.Display1.UIInfo", "Apply",
+                                      "a{sv}", ""))
+    return UiInfoApi::Apply;
+  if (introspectionHasMethodSignature(xml, "org.qemu.Display1.Console",
+                                      "SetUIInfo2", "qqiiuuu", ""))
+    return UiInfoApi::SetUIInfo2;
+  return UiInfoApi::Legacy;
+}
+
 } // namespace vqt::qemu

@@ -200,6 +200,8 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 }
 
 bool DisplayWidget::event(QEvent *event) {
+  if (event->type() == QEvent::ScreenChangeInternal)
+    scheduleResize();
   if (event->type() == QEvent::NativeGesture && ptpInput_ &&
       ptpInput_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
     event->accept();

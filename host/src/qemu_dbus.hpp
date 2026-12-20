@@ -3,6 +3,7 @@
 #include "frame_damage.hpp"
 #include "keymap.hpp"
 #include "mouse_wheel.hpp"
+#include "qemu_protocol.hpp"
 #include "unique_fd.hpp"
 #include "wire.hpp"
 
@@ -43,7 +44,8 @@ public:
   QemuDbusClient(const QemuDbusClient &) = delete;
   QemuDbusClient &operator=(const QemuDbusClient &) = delete;
 
-  void setUIInfo(std::uint32_t width, std::uint32_t height);
+  void setUIInfo(std::uint32_t width, std::uint32_t height,
+                 std::uint32_t refreshMilliHz = 0);
   void sendKey(QNumber qnumber, bool pressed);
   void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
   void sendMouseRelative(int dx, int dy);
@@ -94,6 +96,7 @@ private:
   guint listenerRegistration_ = 0;
   std::string consolePath_;
   bool supportsScroll_ = false;
+  qemu::UiInfoApi uiInfoApi_ = qemu::UiInfoApi::Legacy;
   MouseWheelAccumulator wheelX_, wheelY_;
   QemuDisplayCallbacks callbacks_;
   std::uint64_t disableCalls_ = 0;
