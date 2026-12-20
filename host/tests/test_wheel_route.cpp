@@ -1,5 +1,5 @@
 #include "test_support.hpp"
-#include "wheel_route.hpp"
+#include "input/wheel_route.hpp"
 #include <QPointingDevice>
 
 int main() {

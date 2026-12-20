@@ -1,4 +1,4 @@
-#include "qemu_protocol.hpp"
+#include "vm/qemu_protocol.hpp"
 
 #include "test_support.hpp"
 

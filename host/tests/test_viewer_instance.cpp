@@ -1,5 +1,5 @@
 #include "test_support.hpp"
-#include "viewer_instance.hpp"
+#include "app/viewer_instance.hpp"
 
 #include <QCoreApplication>
 #include <QFile>

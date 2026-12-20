@@ -1,8 +1,8 @@
 // Exercise Qt input and actual DMA-BUF presentation under independent periodic
 // loads. A local sink stands in for QEMU's PTP endpoint. No VM is contacted.
-#include "display_widget.hpp"
-#include "frame_trace.hpp"
-#include "ptp_input.hpp"
+#include "display/display_widget.hpp"
+#include "display/frame_trace.hpp"
+#include "input/ptp_input.hpp"
 #include "test_support.hpp"
 
 #include <QApplication>

@@ -1,5 +1,5 @@
-#include "dbus_peer.hpp"
-#include "qemu_dbus.hpp"
+#include "vm/dbus_peer.hpp"
+#include "vm/qemu_dbus.hpp"
 #include "test_support.hpp"
 
 #include <fcntl.h>

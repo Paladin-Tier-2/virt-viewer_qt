@@ -1,4 +1,4 @@
-#include "keymap.hpp"
+#include "input/keymap.hpp"
 
 #include "test_support.hpp"
 

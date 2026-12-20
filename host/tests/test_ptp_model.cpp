@@ -1,4 +1,4 @@
-#include "ptp_model.hpp"
+#include "input/ptp_model.hpp"
 #include "test_support.hpp"
 
 #include <cstdint>

@@ -1,4 +1,4 @@
-#include "launch_options.hpp"
+#include "app/launch_options.hpp"
 #include "test_support.hpp"
 
 #include <QCoreApplication>

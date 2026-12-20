@@ -1,4 +1,4 @@
-#include "frame_clock.hpp"
+#include "display/frame_clock.hpp"
 #include "test_support.hpp"
 
 int main() {

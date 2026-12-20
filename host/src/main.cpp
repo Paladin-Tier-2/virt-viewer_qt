@@ -1,6 +1,6 @@
-#include "launch_options.hpp"
-#include "viewer_instance.hpp"
-#include "viewer_session.hpp"
+#include "app/launch_options.hpp"
+#include "app/viewer_instance.hpp"
+#include "app/viewer_session.hpp"
 
 #include <QApplication>
 #include <QElapsedTimer>

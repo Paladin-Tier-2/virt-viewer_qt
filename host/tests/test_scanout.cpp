@@ -1,5 +1,5 @@
-#include "frame_damage.hpp"
-#include "scanout.hpp"
+#include "display/frame_damage.hpp"
+#include "display/scanout.hpp"
 
 #include "test_support.hpp"
 

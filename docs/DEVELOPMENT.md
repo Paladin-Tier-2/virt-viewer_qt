@@ -48,6 +48,17 @@ drift:
 4. Commit the synced update in `qemu/` and bump both submodule pointers in
    `virt-viewer_qt`.
 
+## Source layout
+
+Host C++ sources under `host/src/` are organized by subsystem (keeping
+`main.cpp` and `unique_fd.hpp` at the `host/src/` root and `host/tests/` flat):
+
+- `host/src/app/` — application lifecycle, launch options, viewer sessions, single-instance lock, and main window
+- `host/src/display/` — display widget, OpenGL/EGL rendering, DMA-BUF pool/snapshots, scanout, frame clock/fences/presenter, and presentation feedback
+- `host/src/input/` — keyboard mapping, mouse wheel handling, gesture routing, and native PTP input/protocol
+- `host/src/vm/` — QEMU D-Bus client, protocol helpers, libvirt FD lookup, and Venus renderer initialization
+- `host/src/clipboard/` — bridge client and clipboard wire protocol
+
 ## C++ setup
 
 The project uses clangd for C++ diagnostics. Generate the compilation database
@@ -65,7 +76,7 @@ Check Qt-dependent translation units with:
 
 ```sh
 clangd --check=host/src/main.cpp
-clangd --check=host/src/display_widget.cpp
+clangd --check=host/src/display/display_widget.cpp
 ```
 
 With clangd 23.1.5, the display-widget check can exit nonzero after reporting

@@ -1,4 +1,4 @@
-#include "mouse_wheel.hpp"
+#include "input/mouse_wheel.hpp"
 #include "test_support.hpp"
 
 int main() {

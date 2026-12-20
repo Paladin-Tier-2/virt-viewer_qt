@@ -1,4 +1,4 @@
-#include "dbus_peer.hpp"
+#include "vm/dbus_peer.hpp"
 #include "unique_fd.hpp"
 
 #include "test_support.hpp"

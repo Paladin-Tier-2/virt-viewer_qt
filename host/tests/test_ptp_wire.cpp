@@ -1,4 +1,4 @@
-#include "ptp_wire.hpp"
+#include "input/ptp_wire.hpp"
 #include "test_support.hpp"
 
 #include <cstdint>

@@ -1,5 +1,5 @@
-#include "display_widget.hpp"
-#include "ptp_input.hpp"
+#include "display/display_widget.hpp"
+#include "input/ptp_input.hpp"
 #include <QApplication>
 #include <QLabel>
 #include <QPointingDevice>

@@ -12,19 +12,19 @@ pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 
 add_library(vqt_core STATIC
-    host/src/dbus_peer.cpp
-    host/src/qemu_protocol.cpp
-    host/src/wire.cpp
-    host/src/ptp_model.cpp
-    host/src/ptp_wire.cpp
-    host/src/keymap.cpp
-    host/src/scanout.cpp
+    host/src/vm/dbus_peer.cpp
+    host/src/vm/qemu_protocol.cpp
+    host/src/clipboard/wire.cpp
+    host/src/input/ptp_model.cpp
+    host/src/input/ptp_wire.cpp
+    host/src/input/keymap.cpp
+    host/src/display/scanout.cpp
 )
 
 target_include_directories(vqt_core PUBLIC host/src)
 target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
-add_library(vqt_presentation STATIC host/src/presentation_feedback.cpp)
+add_library(vqt_presentation STATIC host/src/display/presentation_feedback.cpp)
 target_include_directories(vqt_presentation PUBLIC host/src)
 target_link_libraries(vqt_presentation PRIVATE Qt6::Gui)
 option(VQT_WAYLAND_PRESENTATION "Use Wayland presentation timing when available" ON)
@@ -53,25 +53,25 @@ if(VQT_WAYLAND_PRESENTATION)
 endif()
 
 add_library(vqt_host STATIC
-    host/src/launch_options.cpp
-    host/src/viewer_instance.cpp
-    host/src/libvirt_fd.cpp
-    host/src/venus.cpp
-    host/src/qemu_dbus.cpp
-    host/src/qemu_dmabuf3.cpp
-    host/src/qemu_dbus_connection.cpp
-    host/src/qemu_dbus_input.cpp
-    host/src/bridge_client.cpp
-    host/src/ptp_input.cpp
-    host/src/display_widget.cpp
-    host/src/display_render.cpp
-    host/src/display_dmabuf.cpp
-    host/src/display_input.cpp
-    host/src/frame_presenter.cpp
-    host/src/frame_fence.cpp
-    host/src/dmabuf_snapshot.cpp
-    host/src/fullscreen_texture_renderer.cpp
-    host/src/main_window.cpp
+    host/src/app/launch_options.cpp
+    host/src/app/viewer_instance.cpp
+    host/src/vm/libvirt_fd.cpp
+    host/src/vm/venus.cpp
+    host/src/vm/qemu_dbus.cpp
+    host/src/vm/qemu_dmabuf3.cpp
+    host/src/vm/qemu_dbus_connection.cpp
+    host/src/vm/qemu_dbus_input.cpp
+    host/src/clipboard/bridge_client.cpp
+    host/src/input/ptp_input.cpp
+    host/src/display/display_widget.cpp
+    host/src/display/display_render.cpp
+    host/src/display/display_dmabuf.cpp
+    host/src/display/display_input.cpp
+    host/src/display/frame_presenter.cpp
+    host/src/display/frame_fence.cpp
+    host/src/display/dmabuf_snapshot.cpp
+    host/src/display/fullscreen_texture_renderer.cpp
+    host/src/app/main_window.cpp
 )
 target_compile_definitions(vqt_host PUBLIC QT_NO_KEYWORDS)
 target_link_libraries(vqt_host PUBLIC
@@ -90,7 +90,7 @@ target_link_libraries(vqt_host PUBLIC
     ${CMAKE_DL_LIBS}
 )
 
-add_executable(virt-viewer-qt host/src/main.cpp host/src/viewer_session.cpp)
+add_executable(virt-viewer-qt host/src/main.cpp host/src/app/viewer_session.cpp)
 target_link_libraries(virt-viewer-qt PRIVATE vqt_host)
 
 foreach(target IN ITEMS vqt_core vqt_host virt-viewer-qt)

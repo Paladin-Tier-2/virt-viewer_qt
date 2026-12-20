@@ -1,6 +1,6 @@
-#include "frame_fence.hpp"
+#include "display/frame_fence.hpp"
 #include <poll.h>
-#include "dmabuf_snapshot.hpp"
+#include "display/dmabuf_snapshot.hpp"
 
 #include <QGuiApplication>
 #include <QOffscreenSurface>

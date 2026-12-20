@@ -1,4 +1,4 @@
-#include "wire.hpp"
+#include "clipboard/wire.hpp"
 
 #include "test_support.hpp"
 

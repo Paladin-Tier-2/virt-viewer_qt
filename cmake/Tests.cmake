@@ -17,7 +17,7 @@ add_executable(test_frame_clock host/tests/test_frame_clock.cpp)
 target_include_directories(test_frame_clock PRIVATE host/src)
 add_test(NAME frame_clock COMMAND test_frame_clock)
 
-add_executable(test_launch_options host/tests/test_launch_options.cpp host/src/launch_options.cpp)
+add_executable(test_launch_options host/tests/test_launch_options.cpp host/src/app/launch_options.cpp)
 target_include_directories(test_launch_options PRIVATE host/src)
 target_link_libraries(test_launch_options PRIVATE Qt6::Core)
 add_test(NAME launch_options COMMAND test_launch_options)
@@ -25,13 +25,13 @@ add_test(NAME launch_options COMMAND test_launch_options)
 add_library(mock_libvirt SHARED host/tests/mock_libvirt.cpp)
 set_target_properties(mock_libvirt PROPERTIES OUTPUT_NAME virt SOVERSION 0
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
-add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/libvirt_fd.cpp host/src/venus.cpp)
+add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/vm/libvirt_fd.cpp host/src/vm/venus.cpp)
 target_include_directories(test_libvirt_fd PRIVATE host/src)
 target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt Qt6::Core PkgConfig::GIO ${CMAKE_DL_LIBS})
 add_test(NAME libvirt_fd COMMAND test_libvirt_fd)
 set_tests_properties(libvirt_fd PROPERTIES TIMEOUT 10)
 
-add_executable(test_viewer_instance host/tests/test_viewer_instance.cpp host/src/viewer_instance.cpp)
+add_executable(test_viewer_instance host/tests/test_viewer_instance.cpp host/src/app/viewer_instance.cpp)
 target_include_directories(test_viewer_instance PRIVATE host/src)
 target_link_libraries(test_viewer_instance PRIVATE Qt6::Network)
 add_dependencies(test_viewer_instance virt-viewer-qt mock_libvirt)
@@ -58,16 +58,16 @@ set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
 
 add_executable(test_qemu_dbus_lifecycle
     host/tests/test_qemu_dbus_lifecycle.cpp
-    host/src/qemu_dbus.cpp host/src/qemu_dmabuf3.cpp
-    host/src/qemu_dbus_connection.cpp host/src/qemu_dbus_input.cpp)
+    host/src/vm/qemu_dbus.cpp host/src/vm/qemu_dmabuf3.cpp
+    host/src/vm/qemu_dbus_connection.cpp host/src/vm/qemu_dbus_input.cpp)
 target_link_libraries(test_qemu_dbus_lifecycle PRIVATE vqt_core PkgConfig::GIO)
 add_test(NAME qemu_dbus_lifecycle COMMAND test_qemu_dbus_lifecycle)
 set_tests_properties(qemu_dbus_lifecycle PROPERTIES TIMEOUT 15)
 
 add_executable(test_dmabuf_snapshot
     host/tests/test_dmabuf_snapshot.cpp
-    host/src/frame_fence.cpp
-    host/src/dmabuf_snapshot.cpp
+    host/src/display/frame_fence.cpp
+    host/src/display/dmabuf_snapshot.cpp
 )
 target_include_directories(test_dmabuf_snapshot PRIVATE host/src)
 target_link_libraries(test_dmabuf_snapshot PRIVATE Qt6::Gui Qt6::OpenGL OpenGL::EGL)

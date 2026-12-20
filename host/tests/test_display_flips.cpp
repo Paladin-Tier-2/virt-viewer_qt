@@ -1,4 +1,4 @@
-#include "display_widget.hpp"
+#include "display/display_widget.hpp"
 #include "test_support.hpp"
 #include <QApplication>
 #include <QEventLoop>
