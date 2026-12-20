@@ -1,3 +1,16 @@
 [submodule "third_party/qemu-usb-ptp"]
 	path = qemu-usb-ptp
 	url = https://github.com/Paladin-Tier-2/qemu-usb-ptp.git
+	branch = main
+[submodule "qemu"]
+	path = qemu
+	url = https://github.com/Paladin-Tier-2/qemu.git
+	branch = baseline/dbus-refresh-8ms
+[submodule "yttrium-virtio-gpu"]
+	path = yttrium-virtio-gpu
+	url = https://github.com/Paladin-Tier-2/yttrium-virtio-gpu.git
+	branch = yttrium-wddm2
+[submodule "virtio-win-mesa"]
+	path = virtio-win-mesa
+	url = https://github.com/Paladin-Tier-2/virtio-win-mesa.git
+	branch = yttrium-experimental
