@@ -1,4 +1,6 @@
 #include "libvirt_fd.hpp"
+#include "venus.hpp"
+#include <cstdlib>
 
 #include <dlfcn.h>
 #include <sys/socket.h>
@@ -47,6 +49,7 @@ public:
   Release freeDomain = load<Release>("virDomainFree");
   int (*state)(void *, int *, int *,
                unsigned) = load<decltype(state)>("virDomainGetState");
+  char *(*xml)(void *, unsigned) = load<decltype(xml)>("virDomainGetXMLDesc");
   int (*start)(void *) = load<decltype(start)>("virDomainCreate");
   int (*resume)(void *) = load<decltype(resume)>("virDomainResume");
   int (*graphics)(void *, unsigned, int,
@@ -85,11 +88,18 @@ UniqueFd openLibvirtGraphicsFd(const std::string &uri,
   case Running:
   case Blocked:
     break;
-  case ShutOff:
-    if (lib.start(domain.get()) < 0) {
+  case ShutOff: {
+    std::unique_ptr<char, decltype(&std::free)> xml(lib.xml(domain.get(), 0),
+                                                    &std::free);
+    if (!xml)
+      throw std::runtime_error(std::string("Reading domain XML: ") +
+                               lib.error());
+    if (!startWithVenus(domain.get(), xml.get()) &&
+        lib.start(domain.get()) < 0) {
       throw std::runtime_error("Starting " + domainName + ": " + lib.error());
     }
     break;
+  }
   case Paused:
     if (lib.resume(domain.get()) < 0) {
       throw std::runtime_error("Resuming " + domainName + ": " + lib.error());

@@ -25,9 +25,9 @@ add_test(NAME launch_options COMMAND test_launch_options)
 add_library(mock_libvirt SHARED host/tests/mock_libvirt.cpp)
 set_target_properties(mock_libvirt PROPERTIES OUTPUT_NAME virt SOVERSION 0
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
-add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/libvirt_fd.cpp)
+add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/libvirt_fd.cpp host/src/venus.cpp)
 target_include_directories(test_libvirt_fd PRIVATE host/src)
-target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt ${CMAKE_DL_LIBS})
+target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt Qt6::Core PkgConfig::GIO ${CMAKE_DL_LIBS})
 add_test(NAME libvirt_fd COMMAND test_libvirt_fd)
 set_tests_properties(libvirt_fd PROPERTIES TIMEOUT 10)
 

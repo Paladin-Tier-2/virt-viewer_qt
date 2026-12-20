@@ -56,6 +56,7 @@ add_library(vqt_host STATIC
     host/src/launch_options.cpp
     host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
+    host/src/venus.cpp
     host/src/qemu_dbus.cpp
     host/src/qemu_dmabuf3.cpp
     host/src/qemu_dbus_connection.cpp

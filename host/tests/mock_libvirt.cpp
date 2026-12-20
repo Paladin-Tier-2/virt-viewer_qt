@@ -1,3 +1,4 @@
+#include <cstring>
 #include <string>
 #include <unistd.h>
 
@@ -28,6 +29,16 @@ int virDomainGetState(void *, int *state, int *, unsigned) {
   calls += " state";
   *state = std::stoi(scenario);
   return *state < 0 ? -1 : 0;
+}
+
+char *virDomainGetXMLDesc(void *, unsigned) {
+  if (scenario == "5-invalid")
+    return strdup("<domain xmlns:q='http://libvirt.org/schemas/domain/qemu/1.0'>"
+                  "<q:property name='x-venus-server-fdset' value='bad'/></domain>");
+  if (scenario == "5-disabled")
+    return strdup("<domain xmlns:q='http://libvirt.org/schemas/domain/qemu/1.0'>"
+                  "<q:property name='x-venus-server-fdset' value='-1'/></domain>");
+  return strdup("<domain/>");
 }
 
 int virDomainCreate(void *) {

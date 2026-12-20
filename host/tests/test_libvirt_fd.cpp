@@ -34,6 +34,8 @@ int main() {
   check("2", "connect lookup state graphics free close");
   check("3", "connect lookup state resume graphics free close");
   check("5", "connect lookup state start graphics free close");
+  check("5-disabled", "connect lookup state start graphics free close");
+  check("5-invalid", "connect lookup state free close", "Invalid Venus");
   check("5-delay", "connect lookup state start graphics graphics free close");
   check("offline", "connect", "fixture failure");
   check("missing", "connect lookup close", "Looking up");
