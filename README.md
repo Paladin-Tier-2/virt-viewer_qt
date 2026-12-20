@@ -132,18 +132,12 @@ cannot be opened due to permissions, run it with elevated privileges. For
 automatic startup, configure a scheduled task to run the agent at user logon.
 Copy the executable to a permanent location before creating the task.
 
-## Graphics stack submodules
+## QEMU requirements
 
-The full accelerated display and input stack is consolidated at the repository
-root as independent Git submodules, each pinned to the verified production
-commit and preserving its own branches, build directory, and upstream remotes:
-
-| Submodule | Branch | Role |
-|---|---|---|
-| `qemu/` | `baseline/dbus-refresh-8ms` | Custom QEMU with Venus, DMABUF3, 8 ms D-Bus refresh, high-res wheel, and integrated PTP device |
-| `yttrium-virtio-gpu/` | `yttrium-wddm2` | Windows WDDM kernel-mode driver (`viogpu3d.sys`) with refresh-rate support through 240 Hz |
-| `virtio-win-mesa/` | `yttrium-experimental` | Windows Direct3D 10/11 user-mode driver (`viogpu_d3d10.dll`); see `virtio-win-mesa/src/gallium/winsys/yttrium/gdi/BUILDING.md` |
-| `qemu-usb-ptp/` | `main` | Authoritative source for the native USB Precision Touchpad device, descriptor generator, tests, and libvirt XML helper |
+The viewer works with standard QEMU builds that support the D-Bus display
+interface. For the full accelerated stack (Venus, DMABUF3, 8 ms D-Bus refresh,
+and native Precision Touchpad), build from the `qemu/` submodule or follow
+`qemu-usb-ptp/README.md` when patching another QEMU tree.
 
 If you cloned without `--recurse-submodules`, initialize the top-level
 submodules with:
@@ -152,57 +146,14 @@ submodules with:
 git submodule update --init
 ```
 
-Each submodule remains independently buildable and pushable to its own fork or
-upstream remote. Keep VM disks and headless test harnesses in the separate
-`virt-viewer-test` workspace outside this repository.
-
-### `qemu-usb-ptp` and QEMU PTP synchronization
-
-`qemu-usb-ptp/` is the **authoritative source** for the native Precision
-Touchpad implementation (`src/dev-ptp.c`, `src/ptp-protocol.h`), HID descriptor
-generator (`tools/hid_descriptor.py`), installer (`tools/install_qemu_ptp.py`),
-libvirt helper (`tools/prepare_native_ptp_xml.py`), and unit tests.
-
-`qemu/` carries an integrated copy in
-`qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` so the production
-QEMU build includes `-device usb-ptp` out of the box. To prevent maintenance
-drift:
-
-1. Never edit `qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` directly.
-2. Make and test all PTP device or protocol changes in `qemu-usb-ptp/`:
-   ```sh
-   python3 -m unittest discover -s qemu-usb-ptp/tools -v
-   ```
-3. Commit and push `qemu-usb-ptp/`, then sync the updated files into `qemu/`:
-   ```sh
-   python3 qemu-usb-ptp/tools/install_qemu_ptp.py qemu
-   ```
-4. Commit the synced update in `qemu/` and bump both submodule pointers in
-   `virt-viewer_qt`.
-
-## QEMU requirements
-
-The viewer works with standard QEMU builds that support the D-Bus display
-interface. For the full accelerated stack (Venus, DMABUF3, 8 ms D-Bus refresh,
-and native Precision Touchpad), build from the `qemu/` submodule or follow
-`qemu-usb-ptp/README.md` when patching another QEMU tree.
-
 Use the path to your compiled QEMU binary when running
 `qemu-usb-ptp/tools/prepare_native_ptp_xml.py --emulator`. Once the VM is
 configured, launch the viewer with `--ptp-native` or set `touchpad=native` in
 `viewer.ini` as shown above. Native touchpad input uses the built-in Windows
 Precision Touchpad driver and does not require the clipboard agent.
 
-### Optional display refresh patch
+## Documentation
 
-QEMU's D-Bus display listener uses a default refresh interval of 30 ms. Reducing this interval to 8 ms allows more frequent display updates.
-
-In `ui/dbus-listener.c`, locate the call to `qemu_console_register_listener()` and add:
-
-```c
-qemu_console_listener_set_refresh(&ddl->dcl, 8);
-```
-
-Rebuild QEMU after applying the change.
-
-This modification reduces the nominal refresh interval from 30 ms to 8 ms.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — graphics stack submodules, PTP synchronization, clangd setup, and scroll/GPU diagnostics
+- [docs/accelerated-display.md](docs/accelerated-display.md) — accelerated display architecture, transport/fallback flags, and presentation measurements
+- [tools/wheel/README.md](tools/wheel/README.md) — physical mouse wheel test harness and protocol notes

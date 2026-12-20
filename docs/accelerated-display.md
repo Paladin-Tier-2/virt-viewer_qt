@@ -89,3 +89,34 @@ All 72 counters also arrived while switching between 2560 × 1440,
 1600 × 900 and 1920 × 1080. The incoming image briefly went black during
 Windows mode changes. These measurements exclude the physical input device
 and display panel.
+
+## Display-only (DOD) baseline
+
+Before adopting Yttrium WDDM, the same 900-line OneNote workload (2560 × 1440,
+Radeon 680M, KWin virtual 239.91 Hz output at 125% scale, 140 detents down and
+140 up at 16 ms intervals) was measured on the Red Hat VirtIO GPU DOD driver
+`100.103.104.30200` to isolate viewer capture overhead (reproducing the capture
+rules of `1eea22b`, median / 95th percentile in milliseconds during input):
+
+| Stage | Main rules (268 batches) | Immediate, retained FBO (277 batches) |
+| --- | ---: | ---: |
+| Incoming update gap | 31.32 / 47.04 | 31.28 / 47.22 |
+| Arrival to capture start | 1.09 / 1.15 | 0.04 / 0.07 |
+| Arrival to producer reply | 2.27 / 3.01 | 1.34 / 1.75 |
+| Arrival to compositor presentation | 5.27 / 7.55 | 4.69 / 6.44 |
+
+Removing the timer on single partial updates and avoiding a full-screen draw at
+matching physical sizes reduced arrival-to-reply and presentation latency while
+keeping the shared buffer protected until the GPU read completes (`VQT_DIRECT_CAPTURE=0`
+selects the private texture path; scaled outputs always use it).
+
+At 513 ms between inputs (48 detents per run), the first large presented update
+followed each input by a median of 53.12 ms under the main rules and 52.92 ms
+with immediate direct capture (a proximity estimate without guest event IDs;
+typical OneNote animations spanned ~400 ms). The Windows composition clock
+reported 64 Hz, and the ~31 ms incoming cadence persisted regardless of the
+guest driver's `UsePresentProgress` and `UsePhysicalMemory` settings, while a
+synthetic GDI control produced 598 updates across two 5 s drawing intervals
+(ruling out a universal 32 Hz limit; QEMU's 8 ms D-Bus refresh covers
+accumulated display-surface damage while virgl resource flushes emit direct GL
+update notifications).

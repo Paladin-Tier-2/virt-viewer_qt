@@ -23,7 +23,7 @@ Rules for submodule development and synchronization:
 
 - Develop, build, test, commit and push changes independently inside each submodule's own repository (preserving its upstream remotes and history), then update the pinned submodule commit in `virt-viewer_qt`.
 - Keep compiled build outputs inside each submodule's gitignored `build/` directory, never in agent scratch folders.
-- **`qemu-usb-ptp` authoritative-source invariant**: `qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` is a generated/synced copy of `qemu-usb-ptp/`. Never edit PTP device or protocol files directly in `qemu/`; modify and test them in `qemu-usb-ptp/` first, commit/push `qemu-usb-ptp/`, then resync via `python3 qemu-usb-ptp/tools/install_qemu_ptp.py qemu`.
+- **`qemu-usb-ptp` authoritative-source invariant**: `qemu/hw/usb/{dev-ptp.c,ptp-protocol.h,ptp-descriptor.h}` is a generated/synced copy of `qemu-usb-ptp/`. Never edit PTP device or protocol files directly in `qemu/`; modify and test them in `qemu-usb-ptp/` first, commit/push `qemu-usb-ptp/`, then resync via `python3 qemu-usb-ptp/tools/install_qemu_ptp.py --replace qemu`.
 
 ## Installation contract
 
