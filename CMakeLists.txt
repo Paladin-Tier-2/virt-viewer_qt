@@ -35,7 +35,7 @@ if(VQT_WAYLAND_PRESENTATION)
     set(protocol "${PROTOCOLS_DIR}/stable/presentation-time/presentation-time.xml")
     get_target_property(gui_includes Qt6::Gui INTERFACE_INCLUDE_DIRECTORIES)
     find_path(VQT_QPA_INCLUDE qpa/qplatformnativeinterface.h
-        HINTS ${gui_includes} PATH_SUFFIXES "${Qt6Gui_VERSION}/QtGui")
+        HINTS ${gui_includes} "$ENV{HOME}/.local/include/qt6/QtGui" PATH_SUFFIXES "${Qt6Gui_VERSION}/QtGui")
     if(WAYLAND_FOUND AND WAYLAND_SCANNER AND EXISTS "${protocol}" AND VQT_QPA_INCLUDE)
         enable_language(C)
         add_custom_command(OUTPUT presentation-time-client.h presentation-time.c
