@@ -120,3 +120,20 @@ synthetic GDI control produced 598 updates across two 5 s drawing intervals
 (ruling out a universal 32 Hz limit; QEMU's 8 ms D-Bus refresh covers
 accumulated display-surface damage while virgl resource flushes emit direct GL
 update notifications).
+
+## Upstream patches
+
+Upstream prototype patches by Christian Hergert that informed the display stack:
+
+- **QEMU DMABUF3 listener & UIInfo refresh negotiation** — integrated into the
+  `qemu/` submodule on `baseline/dbus-refresh-8ms` as commits `bebaeec`
+  (`ui/dbus: add DMABUF3 listener interface`) and `7a3cf8e`
+  (`display/dbus: allow setting the refresh rate with UI Info`), extended by
+  `5b8e158`, `fb3f1d0`, and `e67bc30`.
+- **Linux guest kernel `drm/virtio` damage-clip fixes** (for Linux guests using
+  damage-aware Wayland compositors; not applicable to Windows WDDM guests) —
+  archived verbatim under `docs/patches/`:
+  - [docs/patches/virtgpu_plane-damage.patch](patches/virtgpu_plane-damage.patch) —
+    `drm/virtio: preserve damage clips for rendered resources`
+  - [docs/patches/0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch](patches/0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch) —
+    `drm/virtio: Recalculate ignore_damage_clips on every update`
