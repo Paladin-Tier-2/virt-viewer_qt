@@ -23,6 +23,7 @@ constexpr std::uint64_t MaxCursorBuffer = 16ULL * 1024ULL * 1024ULL;
 constexpr char ListenerXml[] = R"xml(
 <node>
   <interface name='org.qemu.Display1.Listener'>
+    <property name='Interfaces' type='as' access='read'/>
     <method name='Scanout'>
       <arg type='u' direction='in'/><arg type='u' direction='in'/>
       <arg type='u' direction='in'/><arg type='u' direction='in'/>
@@ -54,6 +55,24 @@ constexpr char ListenerXml[] = R"xml(
       <arg type='i' direction='in'/><arg type='i' direction='in'/>
       <arg type='ay' direction='in'/>
     </method>
+  </interface>
+  <interface name='org.qemu.Display1.Listener.Unix.DMABUF3'>
+    <method name='GetCapabilities'>
+      <arg type='u' direction='out'/><arg type='u' direction='out'/>
+      <arg type='a(utu)' direction='out'/><arg type='a{sv}' direction='out'/>
+    </method>
+    <method name='RegisterBuffer'>
+      <arg type='t'/><arg type='ah'/><arg type='au'/><arg type='au'/>
+      <arg type='u'/><arg type='t'/><arg type='u'/><arg type='u'/>
+      <arg type='a{sv}'/>
+      <arg type='u' direction='out'/><arg type='s' direction='out'/>
+    </method>
+    <method name='Present'>
+      <arg type='t'/><arg type='t'/><arg type='a(uuuu)'/><arg type='ah'/>
+    </method>
+    <method name='UnregisterBuffer'><arg type='t'/></method>
+    <method name='Disable'/>
+    <signal name='Release'><arg type='t'/><arg type='t'/><arg type='ah'/></signal>
   </interface>
 </node>
 )xml";
@@ -95,7 +114,12 @@ void QemuDbusClient::startListening(QemuDisplayCallbacks callbacks) {
       g_dbus_node_info_lookup_interface(listenerNode_, ListenerInterface);
   static const GDBusInterfaceVTable listenerVTable{
       &QemuDbusClient::handleMethodCall,
-      nullptr,
+      [](GDBusConnection *, const gchar *, const gchar *, const gchar *,
+         const gchar *, GError **, gpointer data) -> GVariant * {
+        auto *client = static_cast<QemuDbusClient *>(data);
+        const char *names[] = {DmaBuf3Interface};
+        return g_variant_new_strv(names, client->poolRegistration_ ? 1 : 0);
+      },
       nullptr,
       {nullptr},
   };
@@ -105,15 +129,30 @@ void QemuDbusClient::startListening(QemuDisplayCallbacks callbacks) {
   if (listenerRegistration_ == 0) {
     throwGError("Registering listener D-Bus object", error);
   }
+  if (callbacks_.pool.formats && callbacks_.pool.add && callbacks_.pool.remove &&
+      callbacks_.updateDmaBuf && g_strcmp0(g_getenv("VQT_DMABUF3"), "0") != 0) {
+    poolRegistration_ = g_dbus_connection_register_object(
+        listenerConnection_, ListenerPath,
+        g_dbus_node_info_lookup_interface(listenerNode_, DmaBuf3Interface),
+        &listenerVTable, this, nullptr, &error);
+    if (!poolRegistration_)
+      throwGError("Registering DMABUF3 listener", error);
+  }
   g_dbus_connection_start_message_processing(listenerConnection_);
   g_message("Registered QEMU display listener on %s", ListenerPath);
 }
 
 void QemuDbusClient::replyAll(const Replies &replies, const char *error) {
   for (auto *reply : replies) {
+    const auto *method = g_dbus_method_invocation_get_method_name(reply);
+    if (g_str_equal(method, "Present"))
+      releaseBuffer(reply);
     if (error) {
       g_dbus_method_invocation_return_error_literal(reply, G_DBUS_ERROR,
                                                     G_DBUS_ERROR_FAILED, error);
+    } else if (g_str_equal(method, "RegisterBuffer")) {
+      g_dbus_method_invocation_return_value(
+          reply, g_variant_new("(us)", 6u, "Viewer closing"));
     } else {
       g_dbus_method_invocation_return_value(reply, nullptr);
     }
@@ -249,6 +288,12 @@ void QemuDbusClient::dispatchInvocation(GDBusMethodInvocation *invocation) {
 void QemuDbusClient::dispatchMethod(const char *methodName,
                                     GVariant *parameters,
                                     GDBusMethodInvocation *invocation) {
+  const bool pooled = g_str_equal(
+      g_dbus_method_invocation_get_interface_name(invocation), DmaBuf3Interface);
+  if (pooled && g_str_equal(methodName, "GetCapabilities")) {
+    dispatchDmaBuf3(methodName, parameters, invocation);
+    return;
+  }
   const bool transition = g_str_has_prefix(methodName, "Scanout") ||
                           g_str_equal(methodName, "Disable");
   if (closing_) {
@@ -256,12 +301,16 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     if (pendingFence_) {
       deferredMethods_.push_back(invocation);
     } else {
-      g_dbus_method_invocation_return_value(invocation, nullptr);
+      replyAll({invocation}, nullptr);
     }
     return;
   }
-  if (!deferredMethods_.empty() || (transition && pendingFence_)) {
+  if (!deferredMethods_.empty() || ((transition || pooled) && pendingFence_)) {
     deferredMethods_.push_back(invocation);
+    return;
+  }
+  if (pooled && !g_str_equal(methodName, "Disable")) {
+    dispatchDmaBuf3(methodName, parameters, invocation);
     return;
   }
   if (transition) {
@@ -275,6 +324,9 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     if (++disableCalls_ == 1) {
       g_message("First QEMU listener Disable call");
     }
+    for (const auto &[id, layout] : layouts_)
+      callbacks_.pool.remove(id);
+    layouts_.clear();
     if (callbacks_.disable) {
       callbacks_.disable();
     }

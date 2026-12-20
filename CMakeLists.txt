@@ -57,12 +57,14 @@ add_library(vqt_host STATIC
     host/src/viewer_instance.cpp
     host/src/libvirt_fd.cpp
     host/src/qemu_dbus.cpp
+    host/src/qemu_dmabuf3.cpp
     host/src/qemu_dbus_connection.cpp
     host/src/qemu_dbus_input.cpp
     host/src/bridge_client.cpp
     host/src/ptp_input.cpp
     host/src/display_widget.cpp
     host/src/display_render.cpp
+    host/src/display_dmabuf.cpp
     host/src/display_input.cpp
     host/src/frame_presenter.cpp
     host/src/frame_fence.cpp

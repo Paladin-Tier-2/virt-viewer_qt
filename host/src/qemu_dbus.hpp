@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dmabuf_pool.hpp"
 #include "frame_damage.hpp"
 #include "keymap.hpp"
 #include "mouse_wheel.hpp"
@@ -11,10 +12,14 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace vqt {
+
+inline constexpr char DmaBuf3Interface[] =
+    "org.qemu.Display1.Listener.Unix.DMABUF3";
 
 struct QemuDisplayCallbacks {
   std::function<void(UniqueFd, std::uint32_t, std::uint32_t, std::uint32_t,
@@ -31,6 +36,7 @@ struct QemuDisplayCallbacks {
   std::function<void()> disable;
   std::function<void(int, int, int)> mouseSet;
   std::function<void(int, int, int, int, wire::Bytes)> cursorDefine;
+  DmaBufPool pool{};
 };
 
 class QemuDbusClient {
@@ -94,6 +100,14 @@ private:
   GDBusConnection *listenerConnection_ = nullptr;
   GDBusNodeInfo *listenerNode_ = nullptr;
   guint listenerRegistration_ = 0;
+  guint poolRegistration_ = 0;
+  std::vector<DmaBufFormat> formats_;
+  std::map<std::uint64_t, DmaBufLayout> layouts_;
+  void dispatchDmaBuf3(const char *method, GVariant *parameters,
+                       GDBusMethodInvocation *invocation);
+  void registerBuffer(GVariant *parameters, GDBusMethodInvocation *invocation);
+  static void releaseBuffer(GDBusMethodInvocation *invocation);
+  std::uint64_t registrations_ = 0, presents_ = 0;
   std::string consolePath_;
   bool supportsScroll_ = false;
   qemu::UiInfoApi uiInfoApi_ = qemu::UiInfoApi::Legacy;

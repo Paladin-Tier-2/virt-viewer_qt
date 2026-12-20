@@ -58,7 +58,8 @@ set_tests_properties(dbus_peer PROPERTIES TIMEOUT 10)
 
 add_executable(test_qemu_dbus_lifecycle
     host/tests/test_qemu_dbus_lifecycle.cpp
-    host/src/qemu_dbus.cpp host/src/qemu_dbus_connection.cpp host/src/qemu_dbus_input.cpp)
+    host/src/qemu_dbus.cpp host/src/qemu_dmabuf3.cpp
+    host/src/qemu_dbus_connection.cpp host/src/qemu_dbus_input.cpp)
 target_link_libraries(test_qemu_dbus_lifecycle PRIVATE vqt_core PkgConfig::GIO)
 add_test(NAME qemu_dbus_lifecycle COMMAND test_qemu_dbus_lifecycle)
 set_tests_properties(qemu_dbus_lifecycle PROPERTIES TIMEOUT 15)

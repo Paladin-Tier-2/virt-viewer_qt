@@ -194,6 +194,10 @@ QemuDbusClient::~QemuDbusClient() {
             softwareScanoutCalls_, softwareUpdateCalls_, dmaBufScanoutCalls_,
             dmaBufUpdateCalls_, disableCalls_, mouseSetCalls_,
             cursorDefineCalls_);
+  if (registrations_ || presents_)
+    g_message("DMABUF3 registrations=%" G_GUINT64_FORMAT
+              " presents=%" G_GUINT64_FORMAT,
+              registrations_, presents_);
   release();
 }
 
@@ -206,6 +210,10 @@ void QemuDbusClient::release() noexcept {
   discardQueuedUpdates("Viewer closing");
   replyAll(deferredMethods_, "Viewer closing");
   deferredMethods_.clear();
+  if (poolRegistration_ && listenerConnection_) {
+    g_dbus_connection_unregister_object(listenerConnection_, poolRegistration_);
+    poolRegistration_ = 0;
+  }
   if (listenerRegistration_ != 0 && listenerConnection_ != nullptr) {
     g_dbus_connection_unregister_object(listenerConnection_,
                                         listenerRegistration_);

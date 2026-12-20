@@ -83,10 +83,12 @@ DisplayWidget::~DisplayWidget() {
   if (context() != nullptr && isValid()) {
     makeCurrent();
     destroyBacking();
+    releasePool();
     renderer_->release();
     doneCurrent();
   } else {
     destroyBacking();
+    releasePool();
   }
 }
 
@@ -129,6 +131,11 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
       [this](int width, int height, int hotX, int hotY, wire::Bytes data) {
         defineCursor(width, height, hotX, hotY, std::move(data));
       },
+      {[this] { return dmaBufFormats(); },
+       [this](std::uint64_t id, UniqueFd fd, const DmaBufLayout &layout) {
+         return registerDmaBuf(id, std::move(fd), layout);
+       },
+       [this](std::uint64_t id) { unregisterDmaBuf(id); }},
   };
 }
 

@@ -48,7 +48,7 @@ void DisplayWidget::initializeGL() {
   glReady_ = true;
   if (std::holds_alternative<DmaBufBacking>(backing_)) {
     QString error;
-    if (!importPendingDmaBuf(&error)) {
+    if (!importDmaBuf(std::get<DmaBufBacking>(backing_), &error)) {
       showScanoutError(error);
     }
   }
@@ -61,10 +61,10 @@ void DisplayWidget::paintGL() {
 
   if (auto *software = std::get_if<SoftwareBacking>(&backing_)) {
     if (software->dirty) {
-      if (texture_ == 0) {
-        gl_->glGenTextures(1, &texture_);
+      if (softwareTexture_ == 0) {
+        gl_->glGenTextures(1, &softwareTexture_);
       }
-      gl_->glBindTexture(GL_TEXTURE_2D, texture_);
+      gl_->glBindTexture(GL_TEXTURE_2D, softwareTexture_);
       gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
       gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
       gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -78,9 +78,8 @@ void DisplayWidget::paintGL() {
   }
 
   const bool isSoftware = std::holds_alternative<SoftwareBacking>(backing_);
-  const auto *dma = std::get_if<DmaBufBacking>(&backing_);
   const GLuint presentTexture =
-      isSoftware ? texture_ : (dma != nullptr ? dmaBufSnapshot_.texture() : 0);
+      isSoftware ? softwareTexture_ : dmaBufSnapshot_.texture();
 
   // The Qt repaint path must never sample QEMU's shared DMA-BUF.
   if (!dmaBufSnapshot_.inWidget() && !drawTexture(presentTexture, true)) {
@@ -94,13 +93,13 @@ void DisplayWidget::paintGL() {
       qInfo() << "Rendered first QEMU software frame" << guestWidth_ << "x"
               << guestHeight_;
     }
-  } else if (dma != nullptr) {
+  } else if (dmaBufSnapshot_.inWidget() || presentTexture) {
     presenter_.painted();
     ++paintedDmaBufFrames_;
     if (!firstDmaBufFrameLogged_) {
       firstDmaBufFrameLogged_ = true;
-      qInfo() << "Rendered first QEMU DMA-BUF snapshot" << dma->width << "x"
-              << dma->height;
+      qInfo() << "Rendered first QEMU DMA-BUF snapshot" << guestWidth_ << "x"
+              << guestHeight_;
     }
   }
 }
@@ -184,7 +183,7 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
                            stride,        fourcc,           modifier, y0Top};
   if (glReady_) {
     QString error;
-    if (!importPendingDmaBuf(&error)) {
+    if (!importDmaBuf(std::get<DmaBufBacking>(backing_), &error)) {
       showScanoutError(error + QStringLiteral(" (fourcc 0x%1, modifier 0x%2)")
                                    .arg(QString::number(fourcc, 16),
                                         QString::number(modifier, 16)));
@@ -221,15 +220,6 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
     }
     lastDmaBufUpdate_ = now;
 
-    auto *dma = std::get_if<DmaBufBacking>(&backing_);
-    if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || texture_ == 0) {
-      const QString message =
-          QStringLiteral("Cannot consume QEMU DMA-BUF update: no imported "
-                         "framebuffer is available.");
-      showScanoutError(message);
-      throw std::runtime_error(message.toStdString());
-    }
-
     if (!glReady_ || gl_ == nullptr || !renderer_->isReady() || !isValid()) {
       if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
         return;
@@ -248,6 +238,32 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       showScanoutError(message);
       throw std::runtime_error(message.toStdString());
     }
+    auto *dma = std::get_if<DmaBufBacking>(&backing_);
+    if (damage.bufferId) {
+      auto entry = buffers_.find(damage.bufferId);
+      if (entry == buffers_.end()) {
+        doneCurrent();
+        throw std::runtime_error("Missing registered DMA-BUF");
+      }
+      dma = &entry->second;
+      if (activeBuffer_ != damage.bufferId) {
+        releaseSource();
+        activeBuffer_ = damage.bufferId;
+        guestWidth_ = dma->width;
+        guestHeight_ = dma->height;
+        // A different producer buffer need not share the previous contents.
+        dma->firstUpdate = true;
+      }
+    }
+    if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || !dma->texture) {
+      doneCurrent();
+      const QString message =
+          QStringLiteral("Cannot consume QEMU DMA-BUF update: no imported "
+                         "framebuffer is available.");
+      showScanoutError(message);
+      throw std::runtime_error(message.toStdString());
+    }
+
     const std::clock_t cpuStart = std::clock();
     const QSize scanout(static_cast<int>(dma->width), static_cast<int>(dma->height));
     // At 1:1 physical resolution Qt's retained color buffer can itself be
@@ -260,7 +276,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
         !dma->firstUpdate && !damage.full &&
         (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
     const bool rendered = dmaBufSnapshot_.capture(
-        *gl_, scanout, [this, dma] { return drawTexture(texture_, dma->y0Top); },
+        *gl_, scanout, [this, dma] { return drawTexture(dma->texture, dma->y0Top); },
         partial ? QRect(damage.x, damage.y, damage.width, damage.height)
                 : QRect(), target);
     const std::clock_t cpuEnd = std::clock();
@@ -407,37 +423,43 @@ void DisplayWidget::destroyBacking() {
 }
 
 void DisplayWidget::releaseSource() {
-  if (texture_ != 0) {
+  if (softwareTexture_ != 0) {
     if (gl_ != nullptr && context() != nullptr &&
         QOpenGLContext::currentContext() == context()) {
-      gl_->glDeleteTextures(1, &texture_);
+      gl_->glDeleteTextures(1, &softwareTexture_);
     }
-    texture_ = 0;
+    softwareTexture_ = 0;
   }
-  if (auto *dma = std::get_if<DmaBufBacking>(&backing_)) {
-    if (dma->image != EGL_NO_IMAGE_KHR && destroyImage_ != nullptr &&
-        eglDisplay_ != EGL_NO_DISPLAY) {
-      destroyImage_(eglDisplay_, dma->image);
-      dma->image = EGL_NO_IMAGE_KHR;
-    }
-  }
+  if (auto *dma = std::get_if<DmaBufBacking>(&backing_))
+    releaseDmaBuf(*dma);
   backing_ = NoBacking{};
+  activeBuffer_ = 0;
 }
 
-bool DisplayWidget::importPendingDmaBuf(QString *error) {
+void DisplayWidget::releaseDmaBuf(DmaBufBacking &dma) {
+  if (dma.texture && gl_ && context() &&
+      QOpenGLContext::currentContext() == context())
+    gl_->glDeleteTextures(1, &dma.texture);
+  if (dma.image != EGL_NO_IMAGE_KHR && destroyImage_ &&
+      eglDisplay_ != EGL_NO_DISPLAY)
+    destroyImage_(eglDisplay_, dma.image);
+  dma.texture = 0;
+  dma.image = EGL_NO_IMAGE_KHR;
+}
+
+bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
   ++dmaBufImportAttempts_;
   const auto fail = [this, error](const QString &message) {
     ++dmaBufImportFailures_;
     *error = message;
     return false;
   };
-  auto *dma = std::get_if<DmaBufBacking>(&backing_);
-  if (dma == nullptr || !dma->fd) {
+  if (!dma.fd) {
     return fail(QStringLiteral("DMA-BUF scanout descriptor is unavailable."));
   }
   if (eglDisplay_ == EGL_NO_DISPLAY || createImage_ == nullptr ||
       destroyImage_ == nullptr || imageTargetTexture_ == nullptr) {
-    dma->fd.reset();
+    dma.fd.reset();
     return fail(QStringLiteral("Required EGL/GL DMA-BUF entry points are "
                                "unavailable."));
   }
@@ -448,42 +470,42 @@ bool DisplayWidget::importPendingDmaBuf(QString *error) {
     attributes[index++] = key;
     attributes[index++] = value;
   };
-  addAttribute(EGL_WIDTH, static_cast<EGLint>(dma->width));
-  addAttribute(EGL_HEIGHT, static_cast<EGLint>(dma->height));
-  addAttribute(EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(dma->fourcc));
-  addAttribute(EGL_DMA_BUF_PLANE0_FD_EXT, dma->fd.get());
-  addAttribute(EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0);
-  addAttribute(EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(dma->stride));
-  if (dma->modifier != DRM_FORMAT_MOD_INVALID) {
+  addAttribute(EGL_WIDTH, static_cast<EGLint>(dma.width));
+  addAttribute(EGL_HEIGHT, static_cast<EGLint>(dma.height));
+  addAttribute(EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(dma.fourcc));
+  addAttribute(EGL_DMA_BUF_PLANE0_FD_EXT, dma.fd.get());
+  addAttribute(EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLint>(dma.offset));
+  addAttribute(EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(dma.stride));
+  if (dma.modifier != DRM_FORMAT_MOD_INVALID) {
     addAttribute(EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-                 static_cast<EGLint>(dma->modifier & 0xffffffffULL));
+                 static_cast<EGLint>(dma.modifier & 0xffffffffULL));
     addAttribute(EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-                 static_cast<EGLint>(dma->modifier >> 32U));
+                 static_cast<EGLint>(dma.modifier >> 32U));
   }
   attributes[index] = EGL_NONE;
 
   const EGLImageKHR image =
       createImage_(eglDisplay_, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr,
                    attributes.data());
-  dma->fd.reset();
+  dma.fd.reset();
   if (image == EGL_NO_IMAGE_KHR) {
     return fail(QStringLiteral("eglCreateImageKHR failed with EGL error 0x%1.")
                     .arg(QString::number(
                         static_cast<unsigned int>(eglGetError()), 16)));
   }
 
-  dma->image = image;
+  dma.image = image;
   while (gl_->glGetError() != GL_NO_ERROR) {
   }
-  gl_->glGenTextures(1, &texture_);
-  if (texture_ == 0) {
+  gl_->glGenTextures(1, &dma.texture);
+  if (dma.texture == 0) {
     const GLenum glError = gl_->glGetError();
-    destroyImage_(eglDisplay_, dma->image);
-    dma->image = EGL_NO_IMAGE_KHR;
+    destroyImage_(eglDisplay_, dma.image);
+    dma.image = EGL_NO_IMAGE_KHR;
     return fail(QStringLiteral("glGenTextures failed with GL error 0x%1.")
                     .arg(QString::number(glError, 16)));
   }
-  gl_->glBindTexture(GL_TEXTURE_2D, texture_);
+  gl_->glBindTexture(GL_TEXTURE_2D, dma.texture);
   gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -491,18 +513,18 @@ bool DisplayWidget::importPendingDmaBuf(QString *error) {
   imageTargetTexture_(GL_TEXTURE_2D, reinterpret_cast<void *>(image));
   const GLenum glError = gl_->glGetError();
   if (glError != GL_NO_ERROR) {
-    gl_->glDeleteTextures(1, &texture_);
-    texture_ = 0;
-    destroyImage_(eglDisplay_, dma->image);
-    dma->image = EGL_NO_IMAGE_KHR;
+    gl_->glDeleteTextures(1, &dma.texture);
+    dma.texture = 0;
+    destroyImage_(eglDisplay_, dma.image);
+    dma.image = EGL_NO_IMAGE_KHR;
     return fail(QStringLiteral("glEGLImageTargetTexture2DOES failed with GL "
                                "error 0x%1.")
                     .arg(QString::number(glError, 16)));
   }
   if (!dmaBufImportSuccesses_) {
-    qInfo() << "Imported QEMU DMA-BUF scanout" << dma->width << "x"
-            << dma->height << "fourcc" << dma->fourcc << "modifier"
-            << dma->modifier;
+    qInfo() << "Imported QEMU DMA-BUF scanout" << dma.width << "x"
+            << dma.height << "fourcc" << dma.fourcc << "modifier"
+            << dma.modifier;
   }
   ++dmaBufImportSuccesses_;
   return true;

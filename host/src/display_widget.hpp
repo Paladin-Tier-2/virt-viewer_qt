@@ -21,6 +21,7 @@
 #include <chrono>
 #include <ctime>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -79,6 +80,8 @@ private:
     std::uint64_t modifier = 0;
     bool y0Top = true;
     bool firstUpdate = true;
+    std::uint32_t offset = 0;
+    GLuint texture = 0;
   };
   using ScanoutBacking =
       std::variant<NoBacking, SoftwareBacking, DmaBufBacking>;
@@ -100,7 +103,12 @@ private:
   void clearScanoutError();
   void releaseSource();
   void destroyBacking();
-  bool importPendingDmaBuf(QString *error);
+  bool importDmaBuf(DmaBufBacking &buffer, QString *error);
+  void releaseDmaBuf(DmaBufBacking &buffer);
+  std::vector<DmaBufFormat> dmaBufFormats() const;
+  bool registerDmaBuf(std::uint64_t id, UniqueFd fd, const DmaBufLayout &layout);
+  void unregisterDmaBuf(std::uint64_t id);
+  void releasePool();
   void scheduleResize();
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
@@ -118,7 +126,9 @@ private:
   using ImageTargetTexture = void (*)(unsigned int, void *);
   ImageTargetTexture imageTargetTexture_ = nullptr;
   ScanoutBacking backing_ = NoBacking{};
-  GLuint texture_ = 0;
+  GLuint softwareTexture_ = 0;
+  std::map<std::uint64_t, DmaBufBacking> buffers_;
+  std::uint64_t activeBuffer_ = 0;
   DmaBufSnapshot dmaBufSnapshot_;
   QSize framebufferSize_;
   FrameFence frameFence_;
