@@ -1,139 +1,180 @@
 # Accelerated Windows display
 
-## Reference configuration
+This guide covers how you can get a paravirtualized GPU, what each piece of the stack does, and which options control the display path.
 
-The consolidated graphics stack is tracked via root Git submodules in this
-repository:
+## Contents
 
-- `qemu/` (`baseline/dbus-refresh-8ms` at [`e67bc30`](https://github.com/Paladin-Tier-2/qemu/commit/e67bc30df6a545a5c00b8759495457c6c1038d8f))
-- `yttrium-virtio-gpu/` (`yttrium-wddm2` at [`e1372943`](https://github.com/Paladin-Tier-2/yttrium-virtio-gpu/commit/e1372943c2c0121df7c755c1c1a48a60ff7c295f), 240 Hz WDDM KMD)
-- `virtio-win-mesa/` (`yttrium-experimental` at [`e9c9d0e6`](https://github.com/Paladin-Tier-2/virtio-win-mesa/commit/e9c9d0e66b45435819625cfd4fe72ee956f3681e), Direct3D 10/11 UMD with sliding-window vertex upload fix, packaged as driver `100.2026.11.5`)
-- `qemu-usb-ptp/` (`main` at [`3216798`](https://github.com/Paladin-Tier-2/qemu-usb-ptp/commit/32167982282e90376792a38e41960d3e99846d9a), authoritative PTP source)
+- [Pipeline overview](#pipeline-overview)
+- [Setup](#setup)
+- [Display options](#display-options)
+- [Implementation notes](#implementation-notes)
+- [Limitations](#limitations)
 
-The initial 60 Hz lab comparison below measured viewer `c88278f`, QEMU
-`e67bc30` and baseline [Yttrium 100.2026.11.1](https://github.com/arehnman/yttrium-virtio-gpu/releases/tag/yttrium-experimental-2026-11-02).
-Windows 10 x64 build 19045 ran on 2 vCPUs and 4 GiB. A private disk and
-firmware copy kept test signing and the prototype driver confined to the lab.
+## Pipeline overview
 
-QEMU used shared memfd RAM, virtio-vga-gl, blob resources, Venus, a 4 GiB
-host memory window and D-Bus with EGL on the Radeon 680M. The Vulkan worker
-used RADV on the same GPU. In the libvirt run, the launcher started the stock
-virgl render server over a private Unix sequenced-packet socket. It passed
-the peer to the paused guest with QMP add-fd and matched the returned set to
-`x-venus-server-fdset` before resuming the guest. The standard renderer
-launcher remains available for standalone QEMU.
+![Accelerated Windows display pipeline](diagrams/accelerated-display-pipeline.svg)
 
-The display-only driver exposed the Microsoft Basic Render Driver even for
-a D3D11 hardware request. Yttrium selected adapter 1af4:1050, loaded the
-VirtIO D3D user-mode driver and rendered eight solid colors to a 257 × 113
-target with exact staging readback. Guest Vulkan reported RADV on the 680M.
-The renderer's AMD graphics engine was active during OneNote scrolling.
+Direct3D 10/11 calls go from Mesa's user-mode driver and Venus through Yttrium's WDDM kernel driver to QEMU. On the host, `virgl_render_server` runs them on the Vulkan GPU, and QEMU sends the scanout back to `virt-viewer-qt` as a DMA-BUF over D-Bus. *(Source: [diagrams/accelerated-display-pipeline.excalidraw](diagrams/accelerated-display-pipeline.excalidraw))*
 
-## Transport and fallback
+## Setup
 
-[Christian Hergert's prototype](https://blogs.gnome.org/chergert/2026/08/21/recent-developments-part-i/)
-and [LibMKS MR 53](https://gitlab.gnome.org/GNOME/libmks/-/merge_requests/53)
-define the starting point for the experimental DMABUF3 listener. The viewer
-registers supported single-plane RGB layouts, keeps a private snapshot across
-flips and releases each source after its GPU read fence. Registration avoids
-repeated EGL imports. The snapshot still copies pixels when damage arrives.
+Validated on Linux/Wayland (KDE Plasma / KWin) hosts with AMD RADV (Radeon 680M) and Windows 10 x64 guests up to 2560×1440 at 240 Hz, including 125% fractional host scaling.
 
-- Set `VQT_DMABUF3=0` to compare legacy DMA-BUF delivery. An older QEMU
-  automatically uses the original listener.
-- Set `VQT_DIRECT_CAPTURE=0` to compare the private texture path at matching
-  pixel sizes. Fractional scale and resize can use that path automatically.
-- Set `VQT_REFRESH_HZ=120` to request 120 Hz, or `auto` to follow the host
-  screen. Unset it for size-only updates. The viewer prefers UIInfo.Apply,
-  then SetUIInfo2, then SetUIInfo. QEMU accepted 120000 mHz, while the
-  released Windows driver and DWM still ran at 60 Hz.
-- Set `VQT_FRAME_TRACE=1` for monotonic arrival, capture, producer reply
-  and compositor timestamps. A private Wayland compositor and independent
-  guest input channels keep these tests separate from ordinary sessions.
+### Prerequisites
 
-## OneNote measurements
+- **Build**: initialized submodules ([DEVELOPMENT.md](DEVELOPMENT.md#submodules)), GLib 2.64+ (`gdbus-codegen` for `-display dbus`), and `virglrenderer` 1.x (SPICE is not needed).
+- **Venus runtime**: GLib 2.68+, `libvirt-qemu` with FD passing (`virDomainQemuMonitorCommandWithFiles`), `util-linux` `setpriv` (`/usr/bin/setpriv`), and `/usr/libexec/virgl_render_server`.
 
-The workload scrolled a local 900-line page at 2560 × 1440. Each continuous
-run sent 140 Qt wheel events down and 140 up, 16 ms apart, through the viewer.
-KWin provided Wayland feedback on a virtual 239.91 Hz output at 125% scale.
-Values are median / 95th percentile in milliseconds during input.
+### 1. Build QEMU
 
-In three standalone runs per configuration, the display-only driver delivered
-updates every 31.34 / 47.30 ms. Yttrium with the QEMU active-buffer fix
-delivered them every 16.84 / 17.46 ms. Keeping the last complete snapshot
-across flips removed intermediate blank repaints and reduced arrival to
-presentation from 7.25 / 9.18 to 4.12 / 5.92 ms with the legacy listener.
+Adjust `--prefix` if you want a different install path. Put the resulting `<prefix>/bin/qemu-system-x86_64` in your domain's `<emulator>` element:
 
-A separate libvirt comparison alternated the listener on one accelerated
-guest, with four runs per path after warmup. These runs used the same
-snapshot handling and QEMU binary.
+```sh
+mkdir -p qemu/build
+cd qemu/build
+../configure --prefix=/opt/qemu-vqt --target-list=x86_64-softmmu \
+  --enable-kvm --enable-dbus-display --enable-opengl \
+  --enable-virglrenderer --disable-spice --disable-spice-protocol
+make -j"$(nproc)"
+sudo make install
+```
 
-| Measurement | Legacy DMA-BUF | DMABUF3 |
-| --- | ---: | ---: |
-| Presented updates during input | 1,061 | 1,062 |
-| EGL imports per full run | 285–287 | 4 |
-| Arrival to producer reply | 1.04 / 1.44 | 0.98 / 1.30 |
-| Arrival to KWin presentation | 3.81 / 5.96 | 3.15 / 5.77 |
-| Presentation interval | 16.67 / 20.84 | 16.67 / 16.67 |
-| Longest presentation interval | 37.51 | 33.35 |
-| Median viewer CPU, percent of one core | 10.63 | 9.05 |
+### 2. Identify the host GPU
 
-At 513 ms between inputs, the first large presented update followed each
-wheel event by 47.67 / 54.75 ms on the legacy path and 47.12 / 55.63 ms on
-DMABUF3. That proximity estimate cannot identify the exact OneNote frame
-caused by a particular event. The main gain here was less repeated import
-work. The input measurement shows no clear change.
+List available GPUs and their stable PCI render-node symlinks. Prefer `/dev/dri/by-path/pci-*-render` over `/dev/dri/renderD128`, because `renderD*` numbers can change across boots on multi-GPU hosts.
 
-In a separate GDI test, a pixel counter identified all 48 wheel events at
-the compositor, with 39.35 / 47.74 ms from Qt input to virtual presentation.
-All 72 counters also arrived while switching between 2560 × 1440,
-1600 × 900 and 1920 × 1080. The incoming image briefly went black during
-Windows mode changes. These measurements exclude the physical input device
-and display panel.
+```sh
+lspci -nn | grep -E "VGA|3D|Display"
+ls -l /dev/dri/by-path/*-render
+```
 
-## Display-only (DOD) baseline
+List Vulkan drivers and system ICD manifests:
 
-Before adopting Yttrium WDDM, the same 900-line OneNote workload (2560 × 1440,
-Radeon 680M, KWin virtual 239.91 Hz output at 125% scale, 140 detents down and
-140 up at 16 ms intervals) was measured on the Red Hat VirtIO GPU DOD driver
-`100.103.104.30200` to isolate viewer capture overhead (reproducing the capture
-rules of `1eea22b`, median / 95th percentile in milliseconds during input):
+```sh
+vulkaninfo --summary | grep -E "GPU[0-9]|deviceName|driverName|driverInfo"
+ls -l /usr/share/vulkan/icd.d/*.json
+```
 
-| Stage | Main rules (268 batches) | Immediate, retained FBO (277 batches) |
-| --- | ---: | ---: |
-| Incoming update gap | 31.32 / 47.04 | 31.28 / 47.22 |
-| Arrival to capture start | 1.09 / 1.15 | 0.04 / 0.07 |
-| Arrival to producer reply | 2.27 / 3.01 | 1.34 / 1.75 |
-| Arrival to compositor presentation | 5.27 / 7.55 | 4.69 / 6.44 |
+If you set `VK_DRIVER_FILES`, `virt-viewer-qt` accepts only a single, regular (non-symlink), root-owned `.json` file directly under `/usr/share/vulkan/icd.d/`.
 
-Removing the timer on single partial updates and avoiding a full-screen draw at
-matching physical sizes reduced arrival-to-reply and presentation latency while
-keeping the shared buffer protected until the GPU read completes (`VQT_DIRECT_CAPTURE=0`
-selects the private texture path; scaled outputs always use it).
+### 3. Configure the VM
 
-At 513 ms between inputs (48 detents per run), the first large presented update
-followed each input by a median of 53.12 ms under the main rules and 52.92 ms
-with immediate direct capture (a proximity estimate without guest event IDs;
-typical OneNote animations spanned ~400 ms). The Windows composition clock
-reported 64 Hz, and the ~31 ms incoming cadence persisted regardless of the
-guest driver's `UsePresentProgress` and `UsePhysicalMemory` settings, while a
-synthetic GDI control produced 598 updates across two 5 s drawing intervals
-(ruling out a universal 32 Hz limit; QEMU's 8 ms D-Bus refresh covers
-accumulated display-surface damage while virgl resource flushes emit direct GL
-update notifications).
+Substitute your host values from step 2 and adjust the project-specific properties below before editing the domain XML:
 
-## Upstream patches
+| Setting | Kind | Details |
+| --- | --- | --- |
+| `<your-gpu-render-node>` | Host-specific | Stable render-node symlink from step 2 (example: `pci-0000:07:00.0-render`). |
+| `<your-vulkan-icd>.json` | Host-specific (optional) | System ICD filename from step 2 (example: `radeon_icd.x86_64.json`). Omit `<qemu:commandline>` to let Vulkan pick its default ICD. |
+| `refresh_rate` | Configurable | Initial refresh rate in milliHertz (example: `240000` for 240 Hz; `0` leaves it unset). |
+| `x-venus-server-fdset` | Configurable | Any unused non-negative QMP `fdset-id` (example: `718`) to enable viewer-managed Venus startup. Omit or set `-1` to disable. |
 
-Upstream prototype patches by Christian Hergert that informed the display stack:
+Shut down the domain, back up its XML, and open it for editing:
 
-- **QEMU DMABUF3 listener & UIInfo refresh negotiation** — integrated into the
-  `qemu/` submodule on `baseline/dbus-refresh-8ms` as commits `bebaeec`
-  (`ui/dbus: add DMABUF3 listener interface`) and `7a3cf8e`
-  (`display/dbus: allow setting the refresh rate with UI Info`), extended by
-  `5b8e158`, `fb3f1d0`, and `e67bc30`.
-- **Linux guest kernel `drm/virtio` damage-clip fixes** (for Linux guests using
-  damage-aware Wayland compositors; not applicable to Windows WDDM guests) —
-  archived verbatim under `docs/patches/`:
-  - [docs/patches/virtgpu_plane-damage.patch](patches/virtgpu_plane-damage.patch) —
-    `drm/virtio: preserve damage clips for rendered resources`
-  - [docs/patches/0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch](patches/0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch) —
-    `drm/virtio: Recalculate ignore_damage_clips on every update`
+```sh
+DOMAIN=win10
+virsh -c qemu:///system dumpxml "$DOMAIN" > "$DOMAIN-pre-venus.xml"
+virsh -c qemu:///system edit "$DOMAIN"
+```
+
+Add `xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'` to `<domain>` if it is missing, then merge these elements:
+
+```xml
+<memoryBacking>
+  <source type='memfd'/>
+  <access mode='shared'/>
+</memoryBacking>
+```
+
+```xml
+<graphics type='dbus' p2p='yes'>
+  <gl enable='yes' rendernode='/dev/dri/by-path/<your-gpu-render-node>'/>
+</graphics>
+<video>
+  <model type='virtio' heads='1' primary='yes' device='virtio-vga-gl'>
+    <acceleration accel3d='yes'/>
+    <resolution x='2560' y='1440'/>
+  </model>
+  <alias name='ua-venus'/>
+</video>
+```
+
+```xml
+<qemu:commandline>
+  <qemu:env name='VK_DRIVER_FILES' value='/usr/share/vulkan/icd.d/<your-vulkan-icd>.json'/>
+</qemu:commandline>
+<qemu:override>
+  <qemu:device alias='ua-venus'>
+    <qemu:frontend>
+      <qemu:property name='blob' type='bool' value='true'/>
+      <qemu:property name='venus' type='bool' value='true'/>
+      <!-- FOR EXAMPLE: 4 GiB shared-memory aperture ( in bytes )  -->
+      <qemu:property name='hostmem' type='unsigned' value='4294967296'/>
+      <qemu:property name='refresh_rate' type='unsigned' value='240000'/>
+      <qemu:property name='x-venus-server-fdset' type='signed' value='718'/>
+    </qemu:frontend>
+  </qemu:device>
+</qemu:override>
+```
+
+When `x-venus-server-fdset` is enabled, start the VM through `virt-viewer-qt` rather than `virt-manager` (or `virsh start`). The viewer rejects managed-save images for Venus cold boots, and reuses the existing renderer if the VM is already running.
+
+### 4. Install Yttrium
+
+- Kernel-mode driver (`yttrium-virtio-gpu/`): follow the [Windows 11 24H2 EWDK build instructions](https://virtio-win.github.io/Development/Building-the-drivers-using-Windows-11-24H2-EWDK). Then follow [yttrium-virtio-gpu/README.md](https://github.com/Paladin-Tier-2/yttrium-virtio-gpu/blob/yttrium-wddm2/README.md) to disable Secure Boot and hibernation/Fast Startup, enable test signing (`bcdedit /set testsigning on`), trust `VirtIOTestCert.cer`, and install the driver in Device Manager.
+- Direct3D 10/11 user-mode driver (`virtio-win-mesa/`): follow [virtio-win-mesa/src/gallium/winsys/yttrium/gdi/BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md) to cross-compile `viogpu_d3d10.dll` (x64 and x86 WOW64) on Linux without MSVC.
+
+### 5. Configure refresh rate
+
+1. Set `refresh_rate` to `240000` in the domain XML above (or another rate in milliHertz matching your display).
+2. Optionally set `VQT_REFRESH_HZ=240` or `VQT_REFRESH_HZ=auto` when launching `virt-viewer-qt` to negotiate the rate over D-Bus UIInfo.
+3. Inside Windows, select 240 Hz under **Settings > System > Display > Advanced display settings**.
+
+## Display options
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `VQT_DMABUF3` | `1` | Set to `0` to disable DMABUF3 and force the legacy DMA-BUF listener. |
+| `VQT_DIRECT_CAPTURE` | `1` | Set to `0` to force the private FBO snapshot path even at 1:1 pixel sizes. |
+| `VQT_FRAME_PACING` | `1` | Set to `0` to paint every capture immediately, without deferring clustered partial updates. |
+| `VQT_REFRESH_HZ` | unset | Request a guest refresh rate (`1` to `1000` Hz) or `auto` to follow the current host `QScreen` refresh rate. Unset sends size-only UIInfo updates. |
+| `VQT_FRAME_TRACE` | `0` | Set to `1` to emit monotonic arrival, capture, reply, and presentation trace lines on stderr (parsed by `tools/scroll_trace.py`). |
+
+## Implementation notes
+
+Pinned submodule revisions and branches are tracked in [DEVELOPMENT.md](DEVELOPMENT.md#submodules).
+
+- `virtio-win-mesa/` translates D3D10/11 to Vulkan (`d3d10umd` + Zink), serializes Venus commands, and passes them across WDDM (`D3DKMT`).
+- `yttrium-virtio-gpu/` (`viogpu3d`) submits those Venus streams to QEMU and handles EDID, VSync, and modes up to 240 Hz.
+- `qemu/` provides `virtio-vga-gl` with Venus blobs, DMABUF3, `UIInfo` refresh negotiation, and an 8 ms D-Bus refresh interval.
+
+### Venus cold-boot sequence
+
+QEMU needs the render-server socket ready before the guest initializes its GPU. On cold boot, `virt-viewer-qt` spawns `virgl_render_server` with a Unix `SOCK_SEQPACKET` pair, starts the domain paused, passes the peer FD through QMP `add-fd`, and resumes the guest.
+
+![Venus cold-boot sequence](diagrams/venus-cold-boot.svg)
+
+*(Source: [diagrams/venus-cold-boot.excalidraw](diagrams/venus-cold-boot.excalidraw))*
+
+### Buffer reuse and synchronization
+
+When QEMU advertises DMABUF3 (based on [Christian Hergert's prototype](https://blogs.gnome.org/chergert/2026/08/21/recent-developments-part-i/) and [LibMKS MR 53](https://gitlab.gnome.org/GNOME/libmks/-/merge_requests/53)), `virt-viewer-qt` imports each scanout buffer once and reuses it across frames. Older or stock QEMU builds fall back to legacy DMA-BUF automatically.
+
+![DMABUF3 buffer lifecycle](diagrams/dmabuf3-lifecycle.svg)
+
+*(Source: [diagrams/dmabuf3-lifecycle.excalidraw](diagrams/dmabuf3-lifecycle.excalidraw))*
+
+- Direct capture draws straight into the widget FBO at 1:1 physical pixel size.
+- Retained FBO snapshot runs under fractional scaling, during resizes, or when `VQT_DIRECT_CAPTURE=0`, avoiding blank repaints across buffer flips and mode changes.
+
+### Scaling and frame pacing
+
+`virt-viewer-qt` multiplies its logical Qt size by `devicePixelRatioF()` so the guest gets physical pixel dimensions under fractional Wayland scaling. When `VQT_REFRESH_HZ` is set, it negotiates milliHertz via `UIInfo.Apply`, `SetUIInfo2`, or `SetUIInfo`.
+
+When built with Qt's QPA headers, `wayland-client`, and `presentation-time`, the viewer reads the output refresh period from `wp_presentation` feedback. Clustered partial damage updates within one refresh wait 1 ms so they compose into one frame. Isolated and full-frame updates (and builds without presentation feedback) paint immediately.
+
+## Limitations
+
+- Yttrium WDDM and the Mesa UMD are experimental, require Windows test signing (`bcdedit /set testsigning on`), and are not WHQL-signed.
+- The DMABUF3 listener only negotiates single-plane RGB formats (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`) with implicit acquire synchronization. It rejects explicit acquire fences and cropped scanouts.
+- The display briefly shows a black frame while Windows switches resolutions or refresh rates.
+- The two `drm/virtio` damage-clip patches under [docs/patches/](patches/) (`virtgpu_plane-damage.patch` and `0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch`) are for Linux guests running damage-aware Wayland compositors. They do not apply to Windows WDDM guests.
