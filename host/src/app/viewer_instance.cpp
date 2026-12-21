@@ -8,6 +8,10 @@
 
 namespace vqt {
 
+namespace {
+constexpr int ExistingViewerTimeoutMs = 500;
+} // namespace
+
 bool claimViewer(QLocalServer &server, const QString &uri,
                  const QString &domain) {
   const auto key = QCryptographicHash::hash(
@@ -28,7 +32,7 @@ bool claimViewer(QLocalServer &server, const QString &uri,
   QLocalSocket peer;
   peer.setSocketOptions(QLocalSocket::AbstractNamespaceOption);
   peer.connectToServer(name);
-  if (!peer.waitForConnected(500)) {
+  if (!peer.waitForConnected(ExistingViewerTimeoutMs)) {
     throw std::runtime_error("Contacting existing viewer: " +
                              peer.errorString().toStdString());
   }

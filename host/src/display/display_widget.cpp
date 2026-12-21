@@ -15,6 +15,13 @@
 
 namespace vqt {
 
+namespace {
+constexpr int ResizeDebounceMs = 120;
+constexpr int MinGuestDimension = 64;
+constexpr double MinRefreshHz = 1.0;
+constexpr double MaxRefreshHz = 1000.0;
+} // namespace
+
 DisplayWidget::DisplayWidget(QWidget *parent)
     : QOpenGLWidget(parent),
       renderer_(std::make_unique<FullscreenTextureRenderer>()), presenter_(*this) {
@@ -47,7 +54,7 @@ DisplayWidget::DisplayWidget(QWidget *parent)
   scanoutError_->setGeometry(rect());
   scanoutError_->hide();
   resizeTimer_.setSingleShot(true);
-  resizeTimer_.setInterval(120);
+  resizeTimer_.setInterval(ResizeDebounceMs);
   connect(&resizeTimer_, &QTimer::timeout, this, &DisplayWidget::submitUIInfo);
 }
 
@@ -219,12 +226,12 @@ void DisplayWidget::submitUIInfo() {
                                 &DisplayWidget::scheduleResize);
       hz = screen()->refreshRate();
     }
-    if (std::isfinite(hz) && hz >= 1.0 && hz <= 1000.0)
+    if (std::isfinite(hz) && hz >= MinRefreshHz && hz <= MaxRefreshHz)
       rate = static_cast<std::uint32_t>(std::lround(hz * 1000.0));
     else
       qWarning() << "Ignoring invalid VQT_REFRESH_HZ" << requested;
   }
-  if (physicalWidth < 64 || physicalHeight < 64 ||
+  if (physicalWidth < MinGuestDimension || physicalHeight < MinGuestDimension ||
       (physicalWidth == lastUiWidth_ && physicalHeight == lastUiHeight_ &&
        rate == lastRefreshMilliHz_)) {
     return;

@@ -23,6 +23,12 @@
 
 namespace vqt {
 
+namespace {
+constexpr auto MetricsWindow = std::chrono::seconds(10);
+// Diagnostic histogram bins use a nominal 240 Hz frame period.
+constexpr auto MetricsFrameBudget = std::chrono::microseconds(4167);
+} // namespace
+
 void DisplayWidget::initializeGL() {
   gl_ = context()->functions();
   gl_->initializeOpenGLFunctions();
@@ -115,7 +121,8 @@ void DisplayWidget::reportDmaBufPerformance() {
       std::chrono::duration_cast<std::chrono::nanoseconds>(
           now - dmaBufMetricsWindowStart_)
           .count();
-  if (windowNanoseconds < 10'000'000'000LL) {
+  if (windowNanoseconds <
+      std::chrono::duration_cast<std::chrono::nanoseconds>(MetricsWindow).count()) {
     return;
   }
 
@@ -207,12 +214,11 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
     }
     if (lastDmaBufUpdate_) {
       const auto interval = now - *lastDmaBufUpdate_;
-      const auto frameBudget = std::chrono::microseconds(4167);
-      if (interval < frameBudget) {
+      if (interval < MetricsFrameBudget) {
         ++dmaBufIntervalBuckets_[0];
-      } else if (interval < frameBudget * 2) {
+      } else if (interval < MetricsFrameBudget * 2) {
         ++dmaBufIntervalBuckets_[1];
-      } else if (interval < frameBudget * 4) {
+      } else if (interval < MetricsFrameBudget * 4) {
         ++dmaBufIntervalBuckets_[2];
       } else {
         ++dmaBufIntervalBuckets_[3];

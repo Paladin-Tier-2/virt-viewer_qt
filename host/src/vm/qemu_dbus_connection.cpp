@@ -17,6 +17,7 @@ namespace vqt {
 
 namespace {
 
+constexpr int DbusCallTimeoutMs = 5000;
 constexpr char VmInterface[] = "org.qemu.Display1.VM";
 constexpr char ConsoleInterface[] = "org.qemu.Display1.Console";
 
@@ -27,7 +28,7 @@ GVariant *callSync(GDBusConnection *connection, const char *objectPath,
   GError *error = nullptr;
   GVariant *reply = g_dbus_connection_call_sync(
       connection, nullptr, objectPath, interfaceName, methodName, parameters,
-      replyType, G_DBUS_CALL_FLAGS_NONE, 5000, cancel, &error);
+      replyType, G_DBUS_CALL_FLAGS_NONE, DbusCallTimeoutMs, cancel, &error);
   if (reply == nullptr) {
     throwGError(methodName, error);
   }
@@ -158,7 +159,7 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
     GVariant *registration = g_dbus_connection_call_with_unix_fd_list_sync(
         mainConnection_, nullptr, consolePath_.c_str(), ConsoleInterface,
         "RegisterListener", g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT,
-        G_DBUS_CALL_FLAGS_NONE, 5000, fdList, &returnedFds, cancel, &error);
+        G_DBUS_CALL_FLAGS_NONE, DbusCallTimeoutMs, fdList, &returnedFds, cancel, &error);
     g_object_unref(fdList);
     if (returnedFds != nullptr) {
       g_object_unref(returnedFds);

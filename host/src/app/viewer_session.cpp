@@ -24,6 +24,11 @@
 
 namespace vqt {
 
+namespace {
+constexpr int HandshakeTimeoutMs = 15000;
+constexpr int StartupDialogDelayMs = 350;
+} // namespace
+
 int runViewerSession(QApplication &app, const LaunchOptions &options,
                      QLocalServer &instance, const QString &title,
                      bool interactive, const QElapsedTimer &startup,
@@ -62,7 +67,7 @@ int runViewerSession(QApplication &app, const LaunchOptions &options,
             options.ptpConfig);
       }
       QMetaObject::invokeMethod(
-          &handshakeTimeout, [&] { handshakeTimeout.start(15000); },
+          &handshakeTimeout, [&] { handshakeTimeout.start(HandshakeTimeoutMs); },
           Qt::QueuedConnection);
       pending.client =
           std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
@@ -131,7 +136,7 @@ int runViewerSession(QApplication &app, const LaunchOptions &options,
     }
   });
   if (interactive) {
-    slowStart.start(350);
+    slowStart.start(StartupDialogDelayMs);
   }
   watcher.setFuture(connection.future());
   const int result = app.exec();

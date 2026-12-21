@@ -15,23 +15,23 @@ public:
     if (period_ != refresh)
       resetBurst();
     last_ = time;
-    period_ = refresh >= 2000 && refresh <= 50000 ? refresh : 0;
+    period_ = refresh >= MinRefreshPeriodUs && refresh <= MaxRefreshPeriodUs ? refresh : 0;
   }
 
   int waitMs(std::int64_t now, bool partial) {
-    if (!partial || !period_ || now < last_ - 1000 ||
-        now - last_ >= 5 * period_) {
+    if (!partial || !period_ || now < last_ - ClockToleranceUs ||
+        now - last_ >= StaleRefreshPeriods * period_) {
       resetBurst();
       return 0;
     }
 
     const auto gap = now - previous_;
-    if (!previous_ || gap > 50000)
+    if (!previous_ || gap > BurstResetGapUs)
       resetBurst();
     previous_ = now;
-    if (gap > 0 && gap <= std::min<std::int64_t>(2000, period_ / 2)) {
+    if (gap > 0 && gap <= std::min(MaxClusterGapUs, period_ / 2)) {
       if (!clustered_)
-        evidence_ = std::min(evidence_ + 1, 4);
+        evidence_ = std::min(evidence_ + 1, MaxClusterEvidence);
       clustered_ = true;
       return 0;
     }
@@ -40,10 +40,20 @@ public:
     clustered_ = false;
     // Keep the timeout constant across refresh boundaries. Alternating
     // between immediate and deferred paints creates uneven source spacing.
-    return evidence_ >= 2 ? 1 : 0;
+    return evidence_ >= MinClusterEvidence ? CaptureDelayMs : 0;
   }
 
 private:
+  static constexpr std::int64_t MinRefreshPeriodUs = 2000;
+  static constexpr std::int64_t MaxRefreshPeriodUs = 50000;
+  static constexpr std::int64_t ClockToleranceUs = 1000;
+  static constexpr int StaleRefreshPeriods = 5;
+  static constexpr std::int64_t BurstResetGapUs = 50000;
+  static constexpr std::int64_t MaxClusterGapUs = 2000;
+  static constexpr int MaxClusterEvidence = 4;
+  static constexpr int MinClusterEvidence = 2;
+  static constexpr int CaptureDelayMs = 1;
+
   void resetBurst() {
     previous_ = 0;
     clustered_ = false;
