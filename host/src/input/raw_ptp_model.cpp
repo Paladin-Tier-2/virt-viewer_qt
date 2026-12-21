@@ -32,23 +32,6 @@ RawPtpModel::RawPtpModel(RawPadGeometry geometry) : geometry_(geometry) {
     originYMm_ = (geometry_.ptpHeightMm - mappedH) * 0.5F;
 }
 
-std::pair<std::uint8_t, std::uint8_t> RawPtpModel::allocateContactPair() noexcept {
-    const std::uint8_t id0 = static_cast<std::uint8_t>(nextPairBase_ & 0x0FU);
-    const std::uint8_t id1 = static_cast<std::uint8_t>((id0 + 1U) & 0x0FU);
-    nextPairBase_ = static_cast<std::uint8_t>((nextPairBase_ + 2U) & 0x0FU);
-    return {id0, id1};
-}
-
-std::uint16_t RawPtpModel::nextScanTime(std::uint64_t timestampNs) noexcept {
-    std::uint64_t tick = timestampNs / 100'000ULL;
-    if (hasLastScanTime_ && tick <= lastScanTick_) {
-        tick = lastScanTick_ + 1U;
-    }
-    hasLastScanTime_ = true;
-    lastScanTick_ = tick;
-    return static_cast<std::uint16_t>(tick & 0xFFFFULL);
-}
-
 RawPtpModel::MappedContact RawPtpModel::mapPoint(int rawX, int rawY) const noexcept {
     const float dx = static_cast<float>(rawX - geometry_.minX) * scaleX_;
     const float dy = static_cast<float>(rawY - geometry_.minY) * scaleY_;
@@ -85,7 +68,7 @@ Frame RawPtpModel::buildFrame(
     frame.contactCount = 2;
     frame.buttons = 0;
     frame.frameFlags = FlagHostScanTimeValid;
-    frame.scanTime100us = nextScanTime(timestampNs);
+    frame.scanTime100us = sequence_.scanTime(timestampNs);
     for (std::size_t i = 0; i < 2; ++i) {
         frame.contacts[i] = Contact{
             .confidence = confidence,
@@ -178,7 +161,7 @@ std::vector<Frame> RawPtpModel::onSync(
         appendFinish(out, timestampNs);
     }
 
-    const auto [id0, id1] = allocateContactPair();
+    const auto [id0, id1] = sequence_.allocatePair();
     active_ = ActiveGesture{
         .trackingIds = {s0->trackingId, s1->trackingId},
         .contactIds = {id0, id1},

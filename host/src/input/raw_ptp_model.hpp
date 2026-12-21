@@ -5,7 +5,6 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <utility>
 #include <vector>
 
 namespace vqt::ptp {
@@ -64,8 +63,6 @@ private:
         float totalTravelMm = 0.0F;
     };
 
-    std::pair<std::uint8_t, std::uint8_t> allocateContactPair() noexcept;
-    std::uint16_t nextScanTime(std::uint64_t timestampNs) noexcept;
     MappedContact mapPoint(int rawX, int rawY) const noexcept;
     Frame buildFrame(
         const ActiveGesture &gesture,
@@ -83,9 +80,7 @@ private:
 
     std::optional<ActiveGesture> active_;
     bool suppressed_ = false;
-    std::uint8_t nextPairBase_ = 0;
-    bool hasLastScanTime_ = false;
-    std::uint64_t lastScanTick_ = 0;
+    ContactSequence sequence_;
 };
 
 } // namespace vqt::ptp

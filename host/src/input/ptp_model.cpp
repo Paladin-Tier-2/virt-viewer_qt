@@ -23,25 +23,6 @@ bool PtpContactModel::armed() const noexcept {
     return std::holds_alternative<ArmedPinch>(state_);
 }
 
-std::pair<std::uint8_t, std::uint8_t>
-PtpContactModel::allocateContactPair() noexcept {
-    const std::uint8_t id0 = static_cast<std::uint8_t>(nextPairBase_ & 0x0FU);
-    const std::uint8_t id1 = static_cast<std::uint8_t>((id0 + 1U) & 0x0FU);
-    nextPairBase_ = static_cast<std::uint8_t>((nextPairBase_ + 2U) & 0x0FU);
-    return {id0, id1};
-}
-
-std::uint16_t
-PtpContactModel::nextScanTime(std::uint64_t timestampNs) noexcept {
-    std::uint64_t tick = timestampNs / 100'000ULL;
-    if (hasLastScanTime_ && tick <= lastScanTick_) {
-        tick = lastScanTick_ + 1U;
-    }
-    hasLastScanTime_ = true;
-    lastScanTick_ = tick;
-    return static_cast<std::uint16_t>(tick & 0xFFFFULL);
-}
-
 std::uint16_t PtpContactModel::toLogicalX(float xMm) const noexcept {
     const float clamped = std::clamp(xMm, 0.0F, config_.widthMm);
     const long units = std::lround(
@@ -86,7 +67,7 @@ Frame PtpContactModel::buildPanFrame(
     frame.contactCount = 2;
     frame.buttons = 0;
     frame.frameFlags = FlagHostScanTimeValid;
-    frame.scanTime100us = nextScanTime(timestampNs);
+    frame.scanTime100us = sequence_.scanTime(timestampNs);
     frame.contacts[0] = Contact{
         .confidence = confidence,
         .tipSwitch = tipSwitch,
@@ -117,7 +98,7 @@ Frame PtpContactModel::buildPinchFrame(
     frame.contactCount = 2;
     frame.buttons = 0;
     frame.frameFlags = FlagHostScanTimeValid;
-    frame.scanTime100us = nextScanTime(timestampNs);
+    frame.scanTime100us = sequence_.scanTime(timestampNs);
     frame.contacts[0] = Contact{
         .confidence = confidence,
         .tipSwitch = tipSwitch,
@@ -209,7 +190,7 @@ std::vector<Frame> PtpContactModel::onTouchpadScroll(
         if (!hasDelta) {
             return out;
         }
-        const auto [id0, id1] = allocateContactPair();
+        const auto [id0, id1] = sequence_.allocatePair();
         Panning pan{id0, id1, centerX, centerY, 0.0F};
         out.push_back(buildPanFrame(pan, true, true, timestampNs));
 
@@ -235,7 +216,7 @@ std::vector<Frame> PtpContactModel::onTouchpadScroll(
                 // Re-center via a fresh contact pair so continuous scrolling
                 // does not stall at the virtual surface border.
                 appendFinishCurrent(out, timestampNs);
-                const auto [id0, id1] = allocateContactPair();
+                const auto [id0, id1] = sequence_.allocatePair();
                 Panning fresh{id0, id1, centerX, centerY, config_.panTapSuppressMm};
                 out.push_back(buildPanFrame(fresh, true, true, timestampNs));
                 state_ = fresh;
@@ -295,7 +276,7 @@ std::vector<Frame> PtpContactModel::onPinchUpdate(
         if (!hasChange) {
             return out;
         }
-        const auto [id0, id1] = allocateContactPair();
+        const auto [id0, id1] = sequence_.allocatePair();
         Pinching pinch{
             .id0 = id0,
             .id1 = id1,
