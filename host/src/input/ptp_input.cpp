@@ -20,6 +20,9 @@
 namespace vqt {
 namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
+// Match 125 Hz PTP stationary reporting after idle without firing mid-scroll at 60 Hz+.
+constexpr int StationaryIdleMs = 20;
+constexpr int StationaryRepeatMs = 8;
 
 ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
     ptp::ModelConfig config{};
@@ -128,7 +131,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     model_ = ptp::PtpContactModel(config);
     qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
             << "mm, logical maxima" << config.maxX << config.maxY;
-    keepalive_.setInterval(100);
+    keepalive_.setSingleShot(true);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
         sendFrames(model_.onKeepalive(nowNs()), true);
@@ -207,8 +210,10 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive)
         if (tcp_) { nativeSocket_.flush(); } else { socket_.flush(); }
     }
     if (model_.active()) {
-        if (!keepalive_.isActive()) {
-            keepalive_.start();
+        if (keepalive) {
+            keepalive_.start(StationaryRepeatMs);
+        } else if (!frames.empty()) {
+            keepalive_.start(StationaryIdleMs);
         }
     } else {
         keepalive_.stop();
