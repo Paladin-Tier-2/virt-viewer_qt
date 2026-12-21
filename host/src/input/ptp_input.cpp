@@ -22,6 +22,19 @@ namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
 constexpr int ConnectionTimeoutMs = 1500;
 constexpr int GeometryHandshakeTimeoutMs = 2000;
+constexpr int GeometryHandshakeBytes = 12;
+constexpr int GeometryHeaderBytes = 6;
+constexpr unsigned MinPadDimensionMm = 120;
+constexpr unsigned MaxPadDimensionMm = 1600;
+constexpr unsigned MinPadResolution = 1;
+constexpr unsigned MaxPadResolution = 100;
+constexpr unsigned MaxLogicalCoordinate = 32767;
+constexpr int DefaultPtpPort = 47293;
+constexpr int MinPtpPort = 1024;
+constexpr int MaxPtpPort = 65535;
+constexpr float MinPanGain = 0.02F;
+constexpr float MaxPanGain = 0.5F;
+constexpr double AngleUnitsPerPixel = 8.0;
 
 // Timers for the legacy Qt gesture fallback, not the raw evdev path.
 constexpr int LegacyKeepaliveMs = 100;
@@ -38,7 +51,7 @@ ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
         : settings.value(QStringLiteral("pan/gain"), 0.16).toString();
     bool ok = false;
     const float gain = value.toFloat(&ok);
-    if (!ok || !std::isfinite(gain) || gain < 0.02F || gain > 0.5F) {
+    if (!ok || !std::isfinite(gain) || gain < MinPanGain || gain > MaxPanGain) {
         throw std::runtime_error("PTP pan gain must be a number in [0.02, 0.5] mm/px");
     }
     config.panGainMmPerPx = gain;
@@ -60,9 +73,9 @@ void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
     QByteArray hello;
     QElapsedTimer timer;
     timer.start();
-    while (hello.size() < 12) {
-        hello += transport.read(12 - hello.size());
-        if (hello.size() == 12) {
+    while (hello.size() < GeometryHandshakeBytes) {
+        hello += transport.read(GeometryHandshakeBytes - hello.size());
+        if (hello.size() == GeometryHandshakeBytes) {
             break;
         }
         const auto remaining = GeometryHandshakeTimeoutMs - timer.elapsed();
@@ -70,12 +83,14 @@ void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
             throw std::runtime_error("Native QEMU PTP configuration handshake timed out");
         }
     }
-    if (hello.left(6) != QByteArray("PTPC\1\0", 6)) {
+    if (hello.left(GeometryHeaderBytes) != QByteArray("PTPC\1\0", GeometryHeaderBytes)) {
         throw std::runtime_error("Invalid native QEMU PTP configuration handshake");
     }
     const unsigned w = readU16(hello, 6), h = readU16(hello, 8), r = readU16(hello, 10);
-    if (w < 120 || w > 1600 || h < 120 || h > 1600 || r < 1 || r > 100 ||
-        w*r > 32767 || h*r > 32767) {
+    if (w < MinPadDimensionMm || w > MaxPadDimensionMm ||
+        h < MinPadDimensionMm || h > MaxPadDimensionMm ||
+        r < MinPadResolution || r > MaxPadResolution ||
+        w*r > MaxLogicalCoordinate || h*r > MaxLogicalCoordinate) {
         throw std::runtime_error("Invalid native QEMU PTP geometry");
     }
     config.widthMm = static_cast<float>(w);
@@ -105,8 +120,8 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     };
     if (tcp_) {
         bool ok = false;
-        const int port = settings.value(QStringLiteral("native/port"), 47293).toInt(&ok);
-        if (!ok || port < 1024 || port > 65535) {
+        const int port = settings.value(QStringLiteral("native/port"), DefaultPtpPort).toInt(&ok);
+        if (!ok || port < MinPtpPort || port > MaxPtpPort) {
             throw std::runtime_error("Invalid native PTP port");
         }
         nativeSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
@@ -370,7 +385,7 @@ bool PtpInput::wheel(QWheelEvent *event) {
     }
     const auto pixels = event->pixelDelta();
     // Wayland normally supplies pixel deltas; angle-only devices use a coarse fallback.
-    const auto delta = pixels.isNull() ? QPointF(event->angleDelta()) / 8.0 : QPointF(pixels);
+    const auto delta = pixels.isNull() ? QPointF(event->angleDelta()) / AngleUnitsPerPixel : QPointF(pixels);
     const bool end = event->phase() == Qt::ScrollEnd;
     sendFrames(model_.onTouchpadScroll(static_cast<float>(delta.x()),
                                       static_cast<float>(delta.y()), end, nowNs()),

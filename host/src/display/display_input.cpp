@@ -1,6 +1,7 @@
 #include "display/display_widget.hpp"
 #include "display/frame_trace.hpp"
 #include "input/ptp_input.hpp"
+#include "input/mouse_wheel.hpp"
 #include "input/wheel_route.hpp"
 
 #include <QEnterEvent>
@@ -179,9 +180,9 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
   if (isTouchpad) {
     // Convert fractional wheel angles into conventional 120-unit detents.
     touchpadWheelRemainder_ += delta;
-    delta = QPoint(touchpadWheelRemainder_.x() / 120,
-                   touchpadWheelRemainder_.y() / 120);
-    touchpadWheelRemainder_ -= delta * 120;
+    delta = QPoint(touchpadWheelRemainder_.x() / WheelUnitsPerDetent,
+                   touchpadWheelRemainder_.y() / WheelUnitsPerDetent);
+    touchpadWheelRemainder_ -= delta * WheelUnitsPerDetent;
     for (int y = delta.y(); y != 0; y += y > 0 ? -1 : 1) {
       sendWheelButton(y > 0 ? 3 : 4);
     }
