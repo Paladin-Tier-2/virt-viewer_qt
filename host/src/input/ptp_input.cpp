@@ -195,7 +195,7 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
             rawModel_.reset();
         }
         rawKeepalive_.stop();
-        rawTouchpad_.reset();
+        rawTouchpad_.release()->deleteLater();
     });
     const double wMm = info.geometry.resX > 0
         ? static_cast<double>(info.geometry.maxX - info.geometry.minX) / info.geometry.resX

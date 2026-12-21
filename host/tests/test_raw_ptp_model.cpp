@@ -115,6 +115,24 @@ void testThirdFingerAndFocusLossSuppressUntilLift() {
     CHECK(model.onSync(slots, true, Ms(60)).empty());
 }
 
+void testExplicitCancelSuppressesHeldPair() {
+    RawPtpModel model(g15Geometry());
+    RawSlotSnapshot slots{};
+    slots[0] = RawSlot{true, 1, 1500, 1200};
+    slots[1] = RawSlot{true, 2, 2000, 1200};
+    CHECK(model.onSync(slots, true, Ms(10)).size() == 1);
+
+    // Focus can leave and return between hardware reports.
+    CHECK(model.onCancel(Ms(20)).size() == 2);
+    CHECK(!model.active());
+    CHECK(model.onSync(slots, true, Ms(30)).empty());
+
+    slots[1] = RawSlot{};
+    CHECK(model.onSync(slots, true, Ms(40)).empty());
+    slots[1] = RawSlot{true, 3, 2100, 1200};
+    CHECK(model.onSync(slots, true, Ms(50)).size() == 1);
+}
+
 void testPinchAndSlotSwapPreserveContactIds() {
     RawPtpModel model(g15Geometry());
     RawSlotSnapshot slots{};
@@ -161,6 +179,7 @@ int main() {
     testOneFingerIgnoredAndTwoFingerContinuousTracking();
     testTwoFingerTapSuppressed();
     testThirdFingerAndFocusLossSuppressUntilLift();
+    testExplicitCancelSuppressesHeldPair();
     testPinchAndSlotSwapPreserveContactIds();
     testInvertScrollFlipsYAxis();
     std::cout << "test_raw_ptp_model: OK\n";

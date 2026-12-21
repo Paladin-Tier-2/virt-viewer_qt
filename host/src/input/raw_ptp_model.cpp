@@ -182,6 +182,10 @@ std::vector<Frame> RawPtpModel::onKeepalive(std::uint64_t timestampNs) {
 
 std::vector<Frame> RawPtpModel::onCancel(std::uint64_t timestampNs) {
     std::vector<Frame> out;
+    // An explicitly cancelled pair must lift before it can start a new gesture.
+    if (active_) {
+        suppressed_ = true;
+    }
     appendCancel(out, timestampNs);
     return out;
 }
