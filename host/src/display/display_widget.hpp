@@ -74,23 +74,15 @@ private:
   };
   struct DmaBufBacking {
     UniqueFd fd;
+    DmaBufLayout layout{};
     EGLImageKHR image = EGL_NO_IMAGE_KHR;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::uint32_t stride = 0;
-    std::uint32_t fourcc = 0;
-    std::uint64_t modifier = 0;
-    bool y0Top = true;
     bool firstUpdate = true;
-    std::uint32_t offset = 0;
     GLuint texture = 0;
   };
   using ScanoutBacking =
       std::variant<NoBacking, SoftwareBacking, DmaBufBacking>;
 
-  void setDmaBuf(UniqueFd fd, std::uint32_t width, std::uint32_t height,
-                 std::uint32_t stride, std::uint32_t fourcc,
-                 std::uint64_t modifier, bool y0Top);
+  void setDmaBuf(UniqueFd fd, const DmaBufLayout &layout);
   void setSoftwareScanout(std::uint32_t width, std::uint32_t height,
                           std::uint32_t stride, std::uint32_t format,
                           wire::Bytes data);

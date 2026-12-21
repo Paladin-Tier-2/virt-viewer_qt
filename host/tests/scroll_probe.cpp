@@ -146,10 +146,11 @@ int main(int argc, char **argv) {
     fprintf(stderr, "Probe GPU %s\n",
             view.context()->functions()->glGetString(GL_RENDERER));
     view.doneCurrent();
-    callbacks.scanoutDmaBuf(vqt::UniqueFd(gbm_bo_get_fd(buffer.get())), width,
-                            height, gbm_bo_get_stride(buffer.get()),
-                            GBM_FORMAT_XRGB8888,
-                            gbm_bo_get_modifier(buffer.get()), false);
+    callbacks.scanoutDmaBuf(
+        vqt::UniqueFd(gbm_bo_get_fd(buffer.get())),
+        {{GBM_FORMAT_XRGB8888, gbm_bo_get_modifier(buffer.get())},
+         static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+         gbm_bo_get_stride(buffer.get()), 0, false});
     producer.start(interval);
     events = std::jthread([&](std::stop_token stop) {
       auto next = std::chrono::steady_clock::now();

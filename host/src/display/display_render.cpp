@@ -154,10 +154,9 @@ void DisplayWidget::reportDmaBufPerformance() {
   maxSubmissionWindowNanoseconds_ = 0;
 }
 
-void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
-                              std::uint32_t height, std::uint32_t stride,
-                              std::uint32_t fourcc, std::uint64_t modifier,
-                              bool y0Top) {
+void DisplayWidget::setDmaBuf(UniqueFd fd, const DmaBufLayout &layout) {
+  const auto [fourcc, modifier] = layout.format;
+  const auto width = layout.width, height = layout.height, stride = layout.stride;
   const auto bytesPerPixel = scanout::drmBytesPerPixel(fourcc);
   if (!fd || !bytesPerPixel ||
       !scanout::packedBufferSize(width, height, stride, *bytesPerPixel,
@@ -179,8 +178,7 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, std::uint32_t width,
   // source of the next capture. Keep painting our last completed image until
   // the producer actually updates the new buffer.
   releaseSource();
-  backing_ = DmaBufBacking{std::move(fd), EGL_NO_IMAGE_KHR, width,    height,
-                           stride,        fourcc,           modifier, y0Top};
+  backing_ = DmaBufBacking{std::move(fd), layout};
   if (glReady_) {
     QString error;
     if (!importDmaBuf(std::get<DmaBufBacking>(backing_), &error)) {
@@ -249,8 +247,8 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
       if (activeBuffer_ != damage.bufferId) {
         releaseSource();
         activeBuffer_ = damage.bufferId;
-        guestWidth_ = dma->width;
-        guestHeight_ = dma->height;
+        guestWidth_ = dma->layout.width;
+        guestHeight_ = dma->layout.height;
         // A different producer buffer need not share the previous contents.
         dma->firstUpdate = true;
       }
@@ -265,7 +263,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
     }
 
     const std::clock_t cpuStart = std::clock();
-    const QSize scanout(static_cast<int>(dma->width), static_cast<int>(dma->height));
+    const QSize scanout(static_cast<int>(dma->layout.width), static_cast<int>(dma->layout.height));
     // At 1:1 physical resolution Qt's retained color buffer can itself be
     // the snapshot. No repaint may read the DMA-BUF after the fence reply.
     const bool exact = framebufferSize_ == scanout;
@@ -276,7 +274,7 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
         !dma->firstUpdate && !damage.full &&
         (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
     const bool rendered = dmaBufSnapshot_.capture(
-        *gl_, scanout, [this, dma] { return drawTexture(dma->texture, dma->y0Top); },
+        *gl_, scanout, [this, dma] { return drawTexture(dma->texture, dma->layout.y0Top); },
         partial ? QRect(damage.x, damage.y, damage.width, damage.height)
                 : QRect(), target);
     const std::clock_t cpuEnd = std::clock();
@@ -470,17 +468,17 @@ bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
     attributes[index++] = key;
     attributes[index++] = value;
   };
-  addAttribute(EGL_WIDTH, static_cast<EGLint>(dma.width));
-  addAttribute(EGL_HEIGHT, static_cast<EGLint>(dma.height));
-  addAttribute(EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(dma.fourcc));
+  addAttribute(EGL_WIDTH, static_cast<EGLint>(dma.layout.width));
+  addAttribute(EGL_HEIGHT, static_cast<EGLint>(dma.layout.height));
+  addAttribute(EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(dma.layout.format.fourcc));
   addAttribute(EGL_DMA_BUF_PLANE0_FD_EXT, dma.fd.get());
-  addAttribute(EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLint>(dma.offset));
-  addAttribute(EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(dma.stride));
-  if (dma.modifier != DRM_FORMAT_MOD_INVALID) {
+  addAttribute(EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLint>(dma.layout.offset));
+  addAttribute(EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLint>(dma.layout.stride));
+  if (dma.layout.format.modifier != DRM_FORMAT_MOD_INVALID) {
     addAttribute(EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-                 static_cast<EGLint>(dma.modifier & 0xffffffffULL));
+                 static_cast<EGLint>(dma.layout.format.modifier & 0xffffffffULL));
     addAttribute(EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-                 static_cast<EGLint>(dma.modifier >> 32U));
+                 static_cast<EGLint>(dma.layout.format.modifier >> 32U));
   }
   attributes[index] = EGL_NONE;
 
@@ -522,9 +520,9 @@ bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
                     .arg(QString::number(glError, 16)));
   }
   if (!dmaBufImportSuccesses_) {
-    qInfo() << "Imported QEMU DMA-BUF scanout" << dma.width << "x"
-            << dma.height << "fourcc" << dma.fourcc << "modifier"
-            << dma.modifier;
+    qInfo() << "Imported QEMU DMA-BUF scanout" << dma.layout.width << "x"
+            << dma.layout.height << "fourcc" << dma.layout.format.fourcc << "modifier"
+            << dma.layout.format.modifier;
   }
   ++dmaBufImportSuccesses_;
   return true;

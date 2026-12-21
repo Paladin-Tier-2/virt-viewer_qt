@@ -94,11 +94,8 @@ DisplayWidget::~DisplayWidget() {
 
 QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
   return {
-      [this](UniqueFd fd, std::uint32_t width, std::uint32_t height,
-             std::uint32_t stride, std::uint32_t fourcc, std::uint64_t modifier,
-             bool y0Top) {
-        setDmaBuf(std::move(fd), width, height, stride, fourcc, modifier,
-                  y0Top);
+      [this](UniqueFd fd, const DmaBufLayout &layout) {
+        setDmaBuf(std::move(fd), layout);
       },
       [this](const FrameDamage &damage) { return consumeDmaBufUpdate(damage); },
       [this](std::uint32_t width, std::uint32_t height, std::uint32_t stride,

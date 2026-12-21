@@ -56,13 +56,7 @@ bool DisplayWidget::registerDmaBuf(std::uint64_t id, UniqueFd fd,
     return false;
   auto &buffer = buffers_[id];
   buffer.fd = std::move(fd);
-  buffer.width = layout.width;
-  buffer.height = layout.height;
-  buffer.stride = layout.stride;
-  buffer.offset = layout.offset;
-  buffer.fourcc = layout.format.fourcc;
-  buffer.modifier = layout.format.modifier;
-  buffer.y0Top = layout.y0Top;
+  buffer.layout = layout;
   QString error;
   const bool ok = importDmaBuf(buffer, &error);
   if (!ok) {

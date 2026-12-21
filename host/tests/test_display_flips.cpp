@@ -62,9 +62,11 @@ int main(int argc, char **argv) {
   auto cb = view.listenerCallbacks();
   paint(0xffff0000);
   auto scanout = [&] {
-    cb.scanoutDmaBuf(vqt::UniqueFd(gbm_bo_get_fd(buf.get())), w, h,
-                     gbm_bo_get_stride(buf.get()), GBM_FORMAT_XRGB8888,
-                     gbm_bo_get_modifier(buf.get()), false);
+    cb.scanoutDmaBuf(
+        vqt::UniqueFd(gbm_bo_get_fd(buf.get())),
+        {{GBM_FORMAT_XRGB8888, gbm_bo_get_modifier(buf.get())},
+         static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
+         gbm_bo_get_stride(buf.get()), 0, false});
   };
   scanout();
   auto capture = [&](int id, int width, int height, std::uint64_t buffer = 0) {

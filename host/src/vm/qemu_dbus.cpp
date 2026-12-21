@@ -439,8 +439,10 @@ void QemuDbusClient::dispatchMethod(const char *methodName,
     scanoutWidth_ = width;
     scanoutHeight_ = height;
     if (callbacks_.scanoutDmaBuf) {
-      callbacks_.scanoutDmaBuf(std::move(fd), width, height, stride, fourcc,
-                               modifier, y0Top);
+      // The legacy protocol describes one plane at offset zero.
+      callbacks_.scanoutDmaBuf(
+          std::move(fd), {{fourcc, modifier}, width, height, stride, 0,
+                          y0Top != FALSE});
     }
   } else if (g_str_equal(methodName, "UpdateDMABUF")) {
     ++dmaBufUpdateCalls_;

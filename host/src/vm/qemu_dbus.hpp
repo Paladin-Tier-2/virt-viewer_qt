@@ -22,9 +22,7 @@ inline constexpr char DmaBuf3Interface[] =
     "org.qemu.Display1.Listener.Unix.DMABUF3";
 
 struct QemuDisplayCallbacks {
-  std::function<void(UniqueFd, std::uint32_t, std::uint32_t, std::uint32_t,
-                     std::uint32_t, std::uint64_t, bool)>
-      scanoutDmaBuf;
+  std::function<void(UniqueFd, const DmaBufLayout &)> scanoutDmaBuf;
   // An empty fence means the GPU has already finished sampling.
   std::function<UniqueFd(const FrameDamage &)> updateDmaBuf;
   std::function<void(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
