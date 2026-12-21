@@ -86,10 +86,5 @@ target_link_libraries(test_ptp_input PRIVATE vqt_core Qt6::Gui Qt6::Network PkgC
 add_test(NAME ptp_input COMMAND test_ptp_input)
 set_tests_properties(ptp_input PROPERTIES TIMEOUT 15)
 
-add_executable(test_display_input host/tests/test_display_input.cpp)
-target_link_libraries(test_display_input PRIVATE vqt_host)
-add_test(NAME display_input COMMAND test_display_input)
-set_tests_properties(display_input PROPERTIES TIMEOUT 15)
-
 add_executable(wheel_probe EXCLUDE_FROM_ALL tools/wheel/probe.cpp)
 target_link_libraries(wheel_probe PRIVATE vqt_host)

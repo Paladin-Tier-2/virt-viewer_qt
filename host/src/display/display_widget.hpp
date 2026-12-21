@@ -141,7 +141,6 @@ private:
   std::uint32_t lastRefreshMilliHz_ = 0;
   QMetaObject::Connection refreshChanged_;
   PressedKeySet pressedKeys_;
-  std::uint32_t pressedMouseButtons_ = 0;
   QPoint touchpadWheelRemainder_;
   double mouseScrollGain_ = 1.0;
   QTimer resizeTimer_;
