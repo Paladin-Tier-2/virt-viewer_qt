@@ -79,5 +79,10 @@ target_include_directories(test_wheel_route PRIVATE host/src)
 target_link_libraries(test_wheel_route PRIVATE Qt6::Gui)
 add_test(NAME wheel_route COMMAND test_wheel_route)
 
+add_executable(test_display_input host/tests/test_display_input.cpp)
+target_link_libraries(test_display_input PRIVATE vqt_host)
+add_test(NAME display_input COMMAND test_display_input)
+set_tests_properties(display_input PROPERTIES TIMEOUT 15)
+
 add_executable(wheel_probe EXCLUDE_FROM_ALL tools/wheel/probe.cpp)
 target_link_libraries(wheel_probe PRIVATE vqt_host)

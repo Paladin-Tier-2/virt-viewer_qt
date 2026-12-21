@@ -43,8 +43,8 @@ void DisplayWidget::keyPressEvent(QKeyEvent *event) {
       (event->key() == Qt::Key_F &&
        event->modifiers().testFlag(Qt::ControlModifier) &&
        event->modifiers().testFlag(Qt::AltModifier));
-  if (fullscreenShortcut && !event->isAutoRepeat()) {
-    if (fullscreenToggleHandler_) {
+  if (fullscreenShortcut) {
+    if (!event->isAutoRepeat() && fullscreenToggleHandler_) {
       fullscreenToggleHandler_();
     }
     event->accept();
@@ -115,8 +115,12 @@ void DisplayWidget::mousePressEvent(QMouseEvent *event) {
     event->ignore();
     return;
   }
-  if (qemuClient_ != nullptr) {
-    qemuClient_->sendMouseButton(button, true);
+  const std::uint32_t mask = 1U << button;
+  if ((pressedMouseButtons_ & mask) == 0U) {
+    pressedMouseButtons_ |= mask;
+    if (qemuClient_ != nullptr) {
+      qemuClient_->sendMouseButton(button, true);
+    }
   }
   event->accept();
 }
@@ -143,8 +147,12 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
     event->ignore();
     return;
   }
-  if (qemuClient_ != nullptr) {
-    qemuClient_->sendMouseButton(button, false);
+  const std::uint32_t mask = 1U << button;
+  if ((pressedMouseButtons_ & mask) != 0U) {
+    pressedMouseButtons_ &= ~mask;
+    if (qemuClient_ != nullptr) {
+      qemuClient_->sendMouseButton(button, false);
+    }
   }
   event->accept();
 }
@@ -212,8 +220,16 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
     for (const QNumber qnumber : pressedKeys_.releaseAll()) {
       qemuClient_->sendKey(qnumber, false);
     }
+    for (std::uint32_t button = 0; pressedMouseButtons_ != 0U; ++button) {
+      const std::uint32_t mask = 1U << button;
+      if ((pressedMouseButtons_ & mask) != 0U) {
+        pressedMouseButtons_ &= ~mask;
+        qemuClient_->sendMouseButton(button, false);
+      }
+    }
   } else {
     pressedKeys_.releaseAll();
+    pressedMouseButtons_ = 0U;
   }
   QOpenGLWidget::focusOutEvent(event);
 }

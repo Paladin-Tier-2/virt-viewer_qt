@@ -141,6 +141,7 @@ QemuDisplayCallbacks DisplayWidget::listenerCallbacks() {
 
 void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
   qemuClient_ = client;
+  pressedMouseButtons_ = 0;
   lastUiWidth_ = lastUiHeight_ = lastRefreshMilliHz_ = 0;
   scheduleResize();
 }
