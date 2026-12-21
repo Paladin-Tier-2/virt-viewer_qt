@@ -225,14 +225,27 @@ std::vector<Frame> PtpContactModel::onTouchpadScroll(
 
     auto& pan = std::get<Panning>(state_);
     if (hasDelta) {
-        // Saturate the stored center, not just the output coordinates, so
-        // reversal responds immediately without changing the contact IDs.
-        const float nextX = std::clamp(pan.cxMm + dxMm, minCx, maxCx);
-        const float nextY = std::clamp(pan.cyMm + dyMm, minCy, maxCy);
-        pan.totalTravelMm += std::hypot(nextX - pan.cxMm, nextY - pan.cyMm);
-        pan.cxMm = nextX;
-        pan.cyMm = nextY;
-        out.push_back(buildPanFrame(pan, true, true, timestampNs));
+        const float targetX = pan.cxMm + dxMm;
+        const float targetY = pan.cyMm + dyMm;
+        const bool hitEdge =
+            targetX < minCx || targetX > maxCx ||
+            targetY < minCy || targetY > maxCy;
+        if (hitEdge) {
+            if (!isEnd) {
+                // Re-center via a fresh contact pair so continuous scrolling
+                // does not stall at the virtual surface border.
+                appendFinishCurrent(out, timestampNs);
+                const auto [id0, id1] = allocateContactPair();
+                Panning fresh{id0, id1, centerX, centerY, config_.panTapSuppressMm};
+                out.push_back(buildPanFrame(fresh, true, true, timestampNs));
+                state_ = fresh;
+            }
+        } else {
+            pan.totalTravelMm += std::hypot(dxMm, dyMm);
+            pan.cxMm = targetX;
+            pan.cyMm = targetY;
+            out.push_back(buildPanFrame(pan, true, true, timestampNs));
+        }
     }
 
     if (isEnd) {
