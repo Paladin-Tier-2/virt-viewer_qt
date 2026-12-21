@@ -24,17 +24,19 @@ public:
     explicit PtpInput(bool invertScroll, bool logGestures,
                       const QString &configPath = {});
     ~PtpInput() override;
-    bool hasRawTouchpad() const noexcept { return rawTouchpad_ != nullptr; }
+    bool hasRawTouchpad() const noexcept { return rawModel_.has_value(); }
     void setRawTargetActive(bool active);
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
     void cancel();
 
 private:
+    friend struct PtpInputTestAccess;
     enum class FrameSource { Wayland, Evdev, Keepalive };
 
     static std::uint64_t nowNs();
     void initRawTouchpad(const ptp::ModelConfig &config);
+    void onRawSync(const ptp::RawSlotSnapshot &slots);
     void sendFrames(const std::vector<ptp::Frame>& frames, FrameSource source);
     void reset();
     void finishPan();

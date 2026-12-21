@@ -1,17 +1,27 @@
 #include "display/display_widget.hpp"
+#include "input/ptp_input.hpp"
+#include "input/ptp_wire.hpp"
 #include "vm/dbus_peer.hpp"
 #include "vm/qemu_dbus.hpp"
 #include "test_support.hpp"
 
 #include <QApplication>
+#include <QEnterEvent>
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QTemporaryFile>
+#include <arpa/inet.h>
 #include <gio/gio.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -24,6 +34,18 @@ struct QemuDbusClientTestAccess {
     client->mainConnection_ = G_DBUS_CONNECTION(g_object_ref(peer));
     client->consolePath_ = "/org/qemu/Display1/Console_0";
     return client;
+  }
+};
+
+struct PtpInputTestAccess {
+  static void attachRawModel(PtpInput &ptp, ptp::RawPadGeometry geom) {
+    ptp.rawModel_.emplace(geom);
+  }
+  static bool rawTargetActive(const PtpInput &ptp) noexcept {
+    return ptp.rawTargetActive_;
+  }
+  static void injectRawSync(PtpInput &ptp, const ptp::RawSlotSnapshot &slots) {
+    ptp.onRawSync(slots);
   }
 };
 } // namespace vqt
@@ -159,6 +181,216 @@ void sendMouse(QWidget *w, QEvent::Type type, Qt::MouseButton btn) {
   QApplication::sendEvent(w, &ev);
 }
 
+struct MockPtpServer {
+  int listenFd = -1;
+  std::uint16_t boundPort = 0;
+  std::atomic<bool> stop{false};
+  std::mutex mu;
+  std::vector<vqt::ptp::Frame> frames;
+  std::thread thread;
+
+  MockPtpServer() {
+    listenFd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(listenFd >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    CHECK(::bind(listenFd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+    socklen_t len = sizeof(addr);
+    CHECK(::getsockname(listenFd, reinterpret_cast<sockaddr *>(&addr), &len) == 0);
+    boundPort = ntohs(addr.sin_port);
+    CHECK(::listen(listenFd, 1) == 0);
+
+    thread = std::thread([this] {
+      const int fd = ::accept(listenFd, nullptr, nullptr);
+      if (fd < 0) {
+        return;
+      }
+      const unsigned char hello[12] = {
+          'P', 'T', 'P', 'C', 1, 0,
+          0x90, 0x01, 0x2C, 0x01, 20, 0,
+      };
+      CHECK(::write(fd, hello, sizeof(hello)) == static_cast<ssize_t>(sizeof(hello)));
+      std::uint8_t buf[vqt::ptp::FrameSize];
+      std::size_t have = 0;
+      while (!stop.load()) {
+        const ssize_t n = ::read(fd, buf + have, sizeof(buf) - have);
+        if (n <= 0) {
+          break;
+        }
+        have += static_cast<std::size_t>(n);
+        if (have == sizeof(buf)) {
+          const auto decoded = vqt::ptp::decodeFrame(
+              std::span<const std::uint8_t>(buf, sizeof(buf)), 8000, 6000);
+          const auto *frame = std::get_if<vqt::ptp::Frame>(&decoded);
+          CHECK(frame != nullptr);
+          {
+            std::lock_guard<std::mutex> lock(mu);
+            frames.push_back(*frame);
+          }
+          have = 0;
+        }
+      }
+      ::close(fd);
+    });
+  }
+
+  ~MockPtpServer() {
+    stop.store(true);
+    if (listenFd >= 0) {
+      ::shutdown(listenFd, SHUT_RDWR);
+      ::close(listenFd);
+    }
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+
+  std::uint16_t port() const { return boundPort; }
+
+  std::size_t frameCount() {
+    std::lock_guard<std::mutex> lock(mu);
+    return frames.size();
+  }
+
+  vqt::ptp::Frame frameAt(std::size_t i) {
+    std::lock_guard<std::mutex> lock(mu);
+    return frames.at(i);
+  }
+
+  void pump(std::size_t expectedFrames) {
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (frameCount() < expectedFrames &&
+           std::chrono::steady_clock::now() < deadline) {
+      QCoreApplication::processEvents();
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+
+  void drain() {
+    for (int i = 0; i < 20; ++i) {
+      QCoreApplication::processEvents();
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+};
+
+void testHoverRawTouchpadWithoutFocus() {
+  qputenv("VQT_PTP_EVDEV", "0");
+  MockPtpServer ptpServer;
+  QTemporaryFile cfg;
+  CHECK(cfg.open());
+  cfg.write(QByteArray("[native]\nport=") + QByteArray::number(ptpServer.port()) + "\n");
+  cfg.flush();
+
+  vqt::PtpInput ptp(false, false, cfg.fileName());
+  vqt::ptp::RawPadGeometry geom{
+      .minX = 0, .maxX = 3990, .resX = 31,
+      .minY = 0, .maxY = 2578, .resY = 31,
+      .ptpWidthMm = 400.0F, .ptpHeightMm = 300.0F,
+      .ptpMaxX = 8000, .ptpMaxY = 6000,
+      .tapSuppressMm = 3.0F, .invertScroll = false,
+  };
+  vqt::PtpInputTestAccess::attachRawModel(ptp, geom);
+
+  QWidget otherWindow;
+  otherWindow.setGeometry(0, 0, 640, 480);
+  otherWindow.show();
+
+  vqt::DisplayWidget widget;
+  widget.setGeometry(640, 0, 640, 480);
+  widget.show();
+  otherWindow.activateWindow();
+  otherWindow.setFocus();
+  QCoreApplication::processEvents();
+  widget.setPtpInput(&ptp);
+
+  // Cursor outside: raw target inactive, 2-finger input must not leak to guest.
+  CHECK(!widget.hasFocus());
+  CHECK(!vqt::PtpInputTestAccess::rawTargetActive(ptp));
+  vqt::ptp::RawSlotSnapshot slots{};
+  slots[0] = vqt::ptp::RawSlot{true, 1, 1500, 1200};
+  slots[1] = vqt::ptp::RawSlot{true, 2, 2000, 1200};
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  ptpServer.drain();
+  CHECK(ptpServer.frameCount() == 0);
+
+  // Lift fingers before entering so suppression clears.
+  slots[0] = {};
+  slots[1] = {};
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+
+  // Hover into visible widget WITHOUT keyboard focus (e.g. VS Code keeps focus).
+  QEnterEvent enter(QPointF(50, 50), QPointF(50, 50), QPointF(50, 50));
+  QApplication::sendEvent(&widget, &enter);
+  CHECK(!widget.hasFocus());
+  CHECK(vqt::PtpInputTestAccess::rawTargetActive(ptp));
+
+  slots[0] = vqt::ptp::RawSlot{true, 10, 1500, 1200};
+  slots[1] = vqt::ptp::RawSlot{true, 11, 2000, 1200};
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  slots[0].y += 310;
+  slots[1].y += 310;
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  ptpServer.pump(2);
+  CHECK(ptpServer.frameCount() == 2);
+  CHECK(ptpServer.frameAt(0).contacts[0].tipSwitch &&
+        ptpServer.frameAt(1).contacts[0].tipSwitch);
+  CHECK(ptpServer.frameAt(1).contacts[0].y - ptpServer.frameAt(0).contacts[0].y == 200);
+
+  // Focus loss while pointer stays inside must NOT kill hover scrolling.
+  QFocusEvent focusOut(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+  QApplication::sendEvent(&widget, &focusOut);
+  CHECK(vqt::PtpInputTestAccess::rawTargetActive(ptp));
+  slots[0].y += 310;
+  slots[1].y += 310;
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  ptpServer.pump(3);
+  CHECK(ptpServer.frameCount() == 3);
+  CHECK(ptpServer.frameAt(2).contacts[0].tipSwitch);
+  CHECK(ptpServer.frameAt(2).contacts[0].y - ptpServer.frameAt(1).contacts[0].y == 200);
+
+  // Moving cursor out immediately deactivates and cancels held contacts.
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(&widget, &leave);
+  CHECK(!vqt::PtpInputTestAccess::rawTargetActive(ptp));
+  ptpServer.pump(5);
+  CHECK(ptpServer.frameCount() == 5);
+  CHECK(!ptpServer.frameAt(3).contacts[0].confidence &&
+        ptpServer.frameAt(3).contacts[0].tipSwitch);
+  CHECK(!ptpServer.frameAt(4).contacts[0].confidence &&
+        !ptpServer.frameAt(4).contacts[0].tipSwitch);
+
+  // Further motion outside produces zero frames.
+  slots[0].y += 310;
+  slots[1].y += 310;
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  ptpServer.drain();
+  CHECK(ptpServer.frameCount() == 5);
+
+  // Lift, re-enter, touch down, and hide widget -> deactivates and cancels.
+  slots[0] = {};
+  slots[1] = {};
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  QApplication::sendEvent(&widget, &enter);
+  CHECK(vqt::PtpInputTestAccess::rawTargetActive(ptp));
+  slots[0] = vqt::ptp::RawSlot{true, 20, 1500, 1200};
+  slots[1] = vqt::ptp::RawSlot{true, 21, 2000, 1200};
+  vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+  ptpServer.pump(6);
+  CHECK(ptpServer.frameCount() == 6);
+  widget.hide();
+  QCoreApplication::processEvents();
+  CHECK(!vqt::PtpInputTestAccess::rawTargetActive(ptp));
+  ptpServer.pump(8);
+  CHECK(ptpServer.frameCount() == 8);
+  CHECK(!ptpServer.frameAt(7).contacts[0].confidence &&
+        !ptpServer.frameAt(7).contacts[0].tipSwitch);
+
+  widget.setPtpInput(nullptr);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -224,5 +456,6 @@ int main(int argc, char **argv) {
         peer.calls[3].method == "Release" && peer.calls[3].arg == 2);
 
   widget.setQemuClient(nullptr);
+  testHoverRawTouchpadWithoutFocus();
   return 0;
 }

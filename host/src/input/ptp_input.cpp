@@ -176,13 +176,7 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
     const auto &info = rawTouchpad_->info();
     rawModel_.emplace(info.geometry);
     rawTouchpad_->setSyncHandler([this](const ptp::RawSlotSnapshot &slots) {
-        if (!rawModel_) {
-            return;
-        }
-        const auto frames = rawModel_->onSync(slots, rawTargetActive_, nowNs());
-        if (!frames.empty()) {
-            sendFrames(frames, FrameSource::Evdev);
-        }
+        onRawSync(slots);
     });
     rawTouchpad_->setErrorHandler([this] {
         qWarning() << "Raw evdev touchpad unavailable; falling back to Wayland scroll events";
@@ -201,6 +195,16 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
         : 0.0;
     qInfo() << "Raw evdev PTP enabled:" << info.devicePath
             << info.deviceName << "(" << wMm << "x" << hMm << "mm)";
+}
+
+void PtpInput::onRawSync(const ptp::RawSlotSnapshot &slots) {
+    if (!rawModel_) {
+        return;
+    }
+    const auto frames = rawModel_->onSync(slots, rawTargetActive_, nowNs());
+    if (!frames.empty()) {
+        sendFrames(frames, FrameSource::Evdev);
+    }
 }
 
 PtpInput::~PtpInput() {

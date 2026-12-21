@@ -76,7 +76,7 @@ void DisplayWidget::setPtpInput(PtpInput *input) {
 
 void DisplayWidget::updatePtpTarget() {
   if (ptpInput_) {
-    ptpInput_->setRawTargetActive(isVisible() && (pointerInside_ || underMouse()));
+    ptpInput_->setRawTargetActive(isVisible() && pointerInside_);
   }
 }
 
