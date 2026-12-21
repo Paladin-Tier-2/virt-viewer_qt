@@ -28,6 +28,7 @@ private:
     void sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive = false);
     void reset();
     void finishPan();
+    void finishActive();
     void noteInput();
 
     ptp::PtpContactModel model_;

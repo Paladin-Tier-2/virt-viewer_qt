@@ -23,6 +23,7 @@ constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
 // Match 125 Hz PTP stationary reporting after idle without firing mid-scroll at 60 Hz+.
 constexpr int StationaryIdleMs = 20;
 constexpr int StationaryRepeatMs = 8;
+constexpr int InactivityFinishMs = 2500;
 
 ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
     ptp::ModelConfig config{};
@@ -141,8 +142,8 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     connect(&noPhaseEnd_, &QTimer::timeout, this, [this] { finishPan(); });
     // Avoid indefinitely holding virtual contacts when a compositor loses End.
     inactivity_.setSingleShot(true);
-    inactivity_.setInterval(750);
-    connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
+    inactivity_.setInterval(InactivityFinishMs);
+    connect(&inactivity_, &QTimer::timeout, this, [this] { finishActive(); });
     qInfo() << "Native QEMU PTP connected; pan gain="
             << model_.config().panGainMmPerPx << "mm/px";
 }
@@ -233,6 +234,13 @@ void PtpInput::noteInput() {
 void PtpInput::finishPan() {
     noPhaseEnd_.stop();
     sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, nowNs()));
+}
+
+void PtpInput::finishActive() {
+    noPhaseEnd_.stop();
+    const auto now = nowNs();
+    sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, now));
+    sendFrames(model_.onPinchEnd(now));
 }
 
 void PtpInput::cancel() {

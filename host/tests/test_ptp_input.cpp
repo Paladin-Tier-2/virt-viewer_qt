@@ -180,6 +180,44 @@ void testFastFlickEmitsNoStationaryFrames(const QPointingDevice *pad) {
     CHECK(!sink.frames.back().frame.contacts[0].tipSwitch);
 }
 
+void testStationaryHoldPast750MsResumesPanning(const QPointingDevice *pad) {
+    MockSink sink;
+    {
+        vqt::PtpInput input(false, false, sink.configPath);
+        for (int i = 0; i < 4; ++i) {
+            auto ev = makeWheel(pad, {0, -6}, i == 0 ? Qt::ScrollBegin : Qt::ScrollUpdate);
+            CHECK(input.wheel(&ev));
+            spinFor(8);
+        }
+        // Hold stationary past the old 750 ms inactivity cutoff, then resume panning.
+        spinFor(900);
+        for (int i = 0; i < 4; ++i) {
+            auto ev = makeWheel(pad, {0, -6}, Qt::ScrollUpdate);
+            CHECK(input.wheel(&ev));
+            spinFor(8);
+        }
+        auto end = makeWheel(pad, {0, 0}, Qt::ScrollEnd);
+        CHECK(input.wheel(&end));
+        spinFor(40);
+    }
+    sink.stop();
+
+    CHECK(sink.frames.size() >= 10);
+    const std::uint8_t id0 = sink.frames.front().frame.contacts[0].id;
+    const std::uint8_t id1 = sink.frames.front().frame.contacts[1].id;
+    for (std::size_t i = 0; i + 1 < sink.frames.size(); ++i) {
+        const auto &f = sink.frames[i].frame;
+        CHECK(f.contacts[0].id == id0);
+        CHECK(f.contacts[1].id == id1);
+        CHECK(f.contacts[0].confidence);
+        CHECK(f.contacts[0].tipSwitch);
+    }
+    const auto &lift = sink.frames.back().frame;
+    CHECK(lift.contacts[0].id == id0);
+    CHECK(lift.contacts[0].confidence);
+    CHECK(!lift.contacts[0].tipSwitch);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -191,5 +229,6 @@ int main(int argc, char **argv) {
     testContinuousScrollHasNoMidScrollKeepalive(&pad);
     testPauseEmitsStationaryFramesAndStopsOnLift(&pad);
     testFastFlickEmitsNoStationaryFrames(&pad);
+    testStationaryHoldPast750MsResumesPanning(&pad);
     return 0;
 }
