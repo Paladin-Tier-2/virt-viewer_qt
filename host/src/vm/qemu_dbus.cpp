@@ -16,6 +16,7 @@ namespace vqt {
 
 namespace {
 
+constexpr int FencePollTimeoutMs = 1000;
 constexpr char ListenerPath[] = "/org/qemu/Display1/Listener";
 constexpr char ListenerInterface[] = "org.qemu.Display1.Listener";
 constexpr std::uint64_t MaxCursorBuffer = 16ULL * 1024ULL * 1024ULL;
@@ -248,7 +249,7 @@ void QemuDbusClient::drainRead() noexcept {
   // Normal window close drains asynchronously. If the event loop exits
   // unexpectedly, retain ownership until the submitted GPU read finishes.
   for (;;) {
-    const int result = poll(&pfd, 1, 1000);
+    const int result = poll(&pfd, 1, FencePollTimeoutMs);
     if (result > 0 || (result < 0 && errno != EINTR)) {
       break;
     }

@@ -20,6 +20,7 @@ namespace vqt {
 namespace {
 
 constexpr quint16 BridgePort = 47291;
+constexpr int ReconnectIntervalMs = 1000;
 constexpr qsizetype ReadChunkSize = 64 * 1024;
 constexpr qsizetype MaximumFrameSize =
     static_cast<qsizetype>(wire::HeaderSize + wire::MaxPngBytes);
@@ -52,7 +53,7 @@ BridgeClient::BridgeClient(QObject *parent)
   socket_->setSocketOption(QAbstractSocket::LowDelayOption, 1);
   socket_->setReadBufferSize(MaximumFrameSize);
   reconnectTimer_.setSingleShot(true);
-  reconnectTimer_.setInterval(1000);
+  reconnectTimer_.setInterval(ReconnectIntervalMs);
 
   connect(&reconnectTimer_, &QTimer::timeout, this,
           [this] { connectToBridge(); });
