@@ -46,7 +46,7 @@ public:
 
   QemuDisplayCallbacks listenerCallbacks();
   void setQemuClient(QemuDbusClient *client) noexcept;
-  void setPtpInput(PtpInput *input) noexcept { ptpInput_ = input; }
+  void setPtpInput(PtpInput *input);
   void setMouseScrollGain(double gain) noexcept { mouseScrollGain_ = gain; }
   void setFullscreenToggleHandler(std::function<void()> handler);
 
@@ -60,8 +60,11 @@ protected:
   void mousePressEvent(QMouseEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
   void wheelEvent(QWheelEvent *event) override;
+  void focusInEvent(QFocusEvent *event) override;
   void focusOutEvent(QFocusEvent *event) override;
+  void enterEvent(QEnterEvent *event) override;
   void leaveEvent(QEvent *event) override;
+  void hideEvent(QHideEvent *event) override;
   bool event(QEvent *event) override;
 
 private:
@@ -113,11 +116,13 @@ private:
   void submitUIInfo();
   void sendPointerPosition(const QPointF &position);
   void sendWheelButton(std::uint32_t button);
+  void updatePtpTarget();
   static std::optional<QImage::Format>
   softwareImageFormat(std::uint32_t pixmanFormat);
 
   QemuDbusClient *qemuClient_ = nullptr;
   PtpInput *ptpInput_ = nullptr;
+  bool pointerInside_ = false;
   QOpenGLFunctions *gl_ = nullptr;
   std::unique_ptr<FullscreenTextureRenderer> renderer_;
   EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;

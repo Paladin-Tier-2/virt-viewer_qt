@@ -20,6 +20,12 @@
 namespace vqt {
 namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
+// Match 125 Hz PTP stationary reporting after idle without firing mid-scroll at 60 Hz+.
+constexpr int StationaryIdleMs = 20;
+constexpr int StationaryRepeatMs = 8;
+constexpr int InactivityFinishMs = 400;
+// Keep QEMU's 400 ms usb-ptp watchdog alive during motionless raw-evdev holds.
+constexpr int RawKeepaliveMs = 150;
 
 ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
     ptp::ModelConfig config{};
@@ -128,20 +134,77 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     model_ = ptp::PtpContactModel(config);
     qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
             << "mm, logical maxima" << config.maxX << config.maxY;
-    keepalive_.setInterval(100);
+    keepalive_.setSingleShot(true);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
-        sendFrames(model_.onKeepalive(nowNs()), true);
+        sendFrames(model_.onKeepalive(nowNs()), FrameSource::Keepalive);
     });
     noPhaseEnd_.setSingleShot(true);
     noPhaseEnd_.setInterval(160);
     connect(&noPhaseEnd_, &QTimer::timeout, this, [this] { finishPan(); });
     // Avoid indefinitely holding virtual contacts when a compositor loses End.
     inactivity_.setSingleShot(true);
-    inactivity_.setInterval(750);
-    connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
+    inactivity_.setInterval(InactivityFinishMs);
+    connect(&inactivity_, &QTimer::timeout, this, [this] { finishActive(); });
+    rawKeepalive_.setSingleShot(true);
+    rawKeepalive_.setTimerType(Qt::PreciseTimer);
+    connect(&rawKeepalive_, &QTimer::timeout, this, [this] {
+        if (rawModel_) {
+            sendFrames(rawModel_->onKeepalive(nowNs()), FrameSource::Keepalive);
+        }
+    });
+    initRawTouchpad(config);
     qInfo() << "Native QEMU PTP connected; pan gain="
             << model_.config().panGainMmPerPx << "mm/px";
+}
+
+void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
+    const QString evdevEnv = QString::fromUtf8(qgetenv("VQT_PTP_EVDEV")).trimmed();
+    if (evdevEnv == QStringLiteral("0")) {
+        return;
+    }
+    ptp::RawPadGeometry target{};
+    target.ptpWidthMm = config.widthMm;
+    target.ptpHeightMm = config.heightMm;
+    target.ptpMaxX = config.maxX;
+    target.ptpMaxY = config.maxY;
+    target.tapSuppressMm = config.panTapSuppressMm;
+    target.invertScroll = config.invertScroll;
+    rawTouchpad_ = EvdevTouchpad::open(target, evdevEnv, this);
+    if (!rawTouchpad_) {
+        if (!evdevEnv.isEmpty()) {
+            qWarning() << "VQT_PTP_EVDEV device unavailable:" << evdevEnv;
+        }
+        return;
+    }
+    const auto &info = rawTouchpad_->info();
+    rawModel_.emplace(info.geometry);
+    rawTouchpad_->setSyncHandler([this](const ptp::RawSlotSnapshot &slots) {
+        if (!rawModel_) {
+            return;
+        }
+        const auto frames = rawModel_->onSync(slots, rawTargetActive_, nowNs());
+        if (!frames.empty()) {
+            sendFrames(frames, FrameSource::Evdev);
+        }
+    });
+    rawTouchpad_->setErrorHandler([this] {
+        qWarning() << "Raw evdev touchpad unavailable; falling back to Wayland scroll events";
+        if (rawModel_) {
+            sendFrames(rawModel_->onCancel(nowNs()), FrameSource::Evdev);
+            rawModel_.reset();
+        }
+        rawKeepalive_.stop();
+        rawTouchpad_.reset();
+    });
+    const double wMm = info.geometry.resX > 0
+        ? static_cast<double>(info.geometry.maxX - info.geometry.minX) / info.geometry.resX
+        : 0.0;
+    const double hMm = info.geometry.resY > 0
+        ? static_cast<double>(info.geometry.maxY - info.geometry.minY) / info.geometry.resY
+        : 0.0;
+    qInfo() << "Raw evdev PTP enabled:" << info.devicePath
+            << info.deviceName << "(" << wMm << "x" << hMm << "mm)";
 }
 
 PtpInput::~PtpInput() {
@@ -156,18 +219,32 @@ std::uint64_t PtpInput::nowNs() {
 
 void PtpInput::reset() {
     model_.onCancel(nowNs());
+    if (rawModel_) {
+        rawModel_->onCancel(nowNs());
+    }
     keepalive_.stop();
+    rawKeepalive_.stop();
     noPhaseEnd_.stop();
     inactivity_.stop();
 }
 
-void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive) {
+void PtpInput::setRawTargetActive(bool active) {
+    rawTargetActive_ = active;
+    if (!active && rawModel_ && rawModel_->active()) {
+        sendFrames(rawModel_->onCancel(nowNs()), FrameSource::Evdev);
+        rawKeepalive_.stop();
+    }
+}
+
+void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, FrameSource source) {
     if (!transport_ ||
         (tcp_ ? nativeSocket_.state() != QAbstractSocket::ConnectedState
               : socket_.state() != QLocalSocket::ConnectedState)) {
         reset();
         return;
     }
+    const char *srcName = source == FrameSource::Evdev ? "evdev"
+        : source == FrameSource::Keepalive ? "keepalive" : "wayland";
     for (const auto& frame : frames) {
         if (logGestures_ && frame.contactCount == 2) {
             const auto& a = frame.contacts[0];
@@ -179,7 +256,8 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive)
                 a.x == marginX || b.x == cfg.maxX - marginX;
             const bool atVerticalLimit =
                 a.y == marginY || a.y == cfg.maxY - marginY;
-            qInfo() << "[ptp] HID" << "ids=" << int(a.id) << int(b.id)
+            qInfo() << "[ptp] HID" << "src=" << srcName
+                    << "ids=" << int(a.id) << int(b.id)
                     << "tip=" << a.tipSwitch << b.tipSwitch
                     << "confidence=" << a.confidence << b.confidence
                     << "xy=" << a.x << a.y << b.x << b.y
@@ -199,16 +277,26 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, bool keepalive)
         }
         if (traceFrames()) {
             const auto &contact = frame.contacts[0];
-            const char *kind = keepalive ? "keepalive" : contact.tipSwitch ? "contact" : "lift";
+            const char *kind = source == FrameSource::Keepalive
+                ? "keepalive" : contact.tipSwitch ? "contact" : "lift";
             traceFrame(0, kind, contact.x, contact.y);
         }
     }
     if (!frames.empty()) {
         if (tcp_) { nativeSocket_.flush(); } else { socket_.flush(); }
     }
+    if (rawModel_) {
+        if (rawModel_->active()) {
+            rawKeepalive_.start(RawKeepaliveMs);
+        } else {
+            rawKeepalive_.stop();
+        }
+    }
     if (model_.active()) {
-        if (!keepalive_.isActive()) {
-            keepalive_.start();
+        if (source == FrameSource::Keepalive) {
+            keepalive_.start(StationaryRepeatMs);
+        } else if (!frames.empty()) {
+            keepalive_.start(StationaryIdleMs);
         }
     } else {
         keepalive_.stop();
@@ -227,11 +315,27 @@ void PtpInput::noteInput() {
 
 void PtpInput::finishPan() {
     noPhaseEnd_.stop();
-    sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, nowNs()));
+    sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, nowNs()), FrameSource::Wayland);
+}
+
+void PtpInput::finishActive() {
+    if (hasRawTouchpad()) {
+        return;
+    }
+    if (!model_.active() && !model_.armed()) {
+        return;
+    }
+    noPhaseEnd_.stop();
+    const auto now = nowNs();
+    sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, now), FrameSource::Wayland);
+    sendFrames(model_.onPinchEnd(now), FrameSource::Wayland);
 }
 
 void PtpInput::cancel() {
-    sendFrames(model_.onCancel(nowNs()));
+    if (rawModel_ && rawModel_->active()) {
+        sendFrames(rawModel_->onCancel(nowNs()), FrameSource::Evdev);
+    }
+    sendFrames(model_.onCancel(nowNs()), FrameSource::Wayland);
     reset();
 }
 
@@ -239,6 +343,13 @@ bool PtpInput::wheel(QWheelEvent *event) {
     const auto *device = event->device();
     const bool isTouchpad = device && device->type() == QInputDevice::DeviceType::TouchPad;
     const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    if (hasRawTouchpad() && rawTargetActive_ && isTouchpad) {
+        if (logGestures_) {
+            qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta()
+                    << event->phase() << "route= evdev-swallow";
+        }
+        return true;
+    }
     if (logGestures_) {
         qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta()
                 << event->phase() << "inverted=" << event->inverted()
@@ -266,7 +377,8 @@ bool PtpInput::wheel(QWheelEvent *event) {
     const auto delta = pixels.isNull() ? QPointF(event->angleDelta()) / 8.0 : QPointF(pixels);
     const bool end = event->phase() == Qt::ScrollEnd;
     sendFrames(model_.onTouchpadScroll(static_cast<float>(delta.x()),
-                                      static_cast<float>(delta.y()), end, nowNs()));
+                                      static_cast<float>(delta.y()), end, nowNs()),
+               FrameSource::Wayland);
     if (event->phase() == Qt::NoScrollPhase && model_.active()) {
         noPhaseEnd_.start();
     } else {
@@ -277,6 +389,12 @@ bool PtpInput::wheel(QWheelEvent *event) {
 }
 
 bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
+    if (hasRawTouchpad() && rawTargetActive_) {
+        if (logGestures_) {
+            qInfo() << "[ptp] native" << event->gestureType() << "route= evdev-swallow";
+        }
+        return true;
+    }
     if (logGestures_) {
         qInfo() << "[ptp] native" << event->gestureType() << event->fingerCount()
                 << event->value() << event->delta();
@@ -289,21 +407,22 @@ bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
     switch (event->gestureType()) {
     case Qt::BeginNativeGesture:
         noPhaseEnd_.stop();
-        sendFrames(model_.onPinchBegin(now));
+        sendFrames(model_.onPinchBegin(now), FrameSource::Wayland);
         break;
     case Qt::ZoomNativeGesture: {
         noPhaseEnd_.stop();
         const auto delta = event->delta();
         sendFrames(model_.onPinchUpdate(static_cast<float>(event->value()),
                                        static_cast<float>(delta.x()),
-                                       static_cast<float>(delta.y()), now));
+                                       static_cast<float>(delta.y()), now),
+                   FrameSource::Wayland);
         break;
     }
     case Qt::RotateNativeGesture:
         // Orientation changes alone do not generate a zoom or tap.
         break;
     case Qt::EndNativeGesture:
-        sendFrames(model_.onPinchEnd(now));
+        sendFrames(model_.onPinchEnd(now), FrameSource::Wayland);
         break;
     default:
         return false;

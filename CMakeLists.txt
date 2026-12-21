@@ -16,6 +16,7 @@ add_library(vqt_core STATIC
     host/src/vm/qemu_protocol.cpp
     host/src/clipboard/wire.cpp
     host/src/input/ptp_model.cpp
+    host/src/input/raw_ptp_model.cpp
     host/src/input/ptp_wire.cpp
     host/src/input/keymap.cpp
     host/src/display/scanout.cpp
@@ -62,6 +63,7 @@ add_library(vqt_host STATIC
     host/src/vm/qemu_dbus_connection.cpp
     host/src/vm/qemu_dbus_input.cpp
     host/src/clipboard/bridge_client.cpp
+    host/src/input/evdev_touchpad.cpp
     host/src/input/ptp_input.cpp
     host/src/display/display_widget.cpp
     host/src/display/display_render.cpp

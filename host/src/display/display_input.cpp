@@ -3,9 +3,11 @@
 #include "input/ptp_input.hpp"
 #include "input/wheel_route.hpp"
 
+#include <QEnterEvent>
 #include <QEvent>
 #include <QFocusEvent>
 #include <QGuiApplication>
+#include <QHideEvent>
 #include <QInputDevice>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -67,13 +69,36 @@ void DisplayWidget::keyReleaseEvent(QKeyEvent *event) {
   event->accept();
 }
 
+void DisplayWidget::setPtpInput(PtpInput *input) {
+  ptpInput_ = input;
+  updatePtpTarget();
+}
+
+void DisplayWidget::updatePtpTarget() {
+  if (ptpInput_) {
+    const bool active = isVisible() && (isActiveWindow() || hasFocus()) &&
+                        (pointerInside_ || underMouse());
+    ptpInput_->setRawTargetActive(active);
+  }
+}
+
 void DisplayWidget::mouseMoveEvent(QMouseEvent *event) {
+  pointerInside_ = true;
+  updatePtpTarget();
+  if (ptpInput_) {
+    ptpInput_->finishActive();
+  }
   sendPointerPosition(event->position());
   event->accept();
 }
 
 void DisplayWidget::mousePressEvent(QMouseEvent *event) {
   setFocus(Qt::MouseFocusReason);
+  pointerInside_ = true;
+  updatePtpTarget();
+  if (ptpInput_) {
+    ptpInput_->finishActive();
+  }
   sendPointerPosition(event->position());
   std::uint32_t button = 0;
   switch (event->button()) {
@@ -131,6 +156,7 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
+  pointerInside_ = true;
   if (traceFrames()) {
     const auto delta = event->pixelDelta().isNull() ? event->angleDelta() : event->pixelDelta();
     traceFrame(0, "wheel", event->timestamp(), delta.y() ? delta.y() : delta.x());
@@ -178,8 +204,14 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
   event->accept();
 }
 
+void DisplayWidget::focusInEvent(QFocusEvent *event) {
+  updatePtpTarget();
+  QOpenGLWidget::focusInEvent(event);
+}
+
 void DisplayWidget::focusOutEvent(QFocusEvent *event) {
   if (ptpInput_) {
+    ptpInput_->setRawTargetActive(false);
     ptpInput_->cancel();
   }
   if (qemuClient_ != nullptr) {
@@ -192,16 +224,39 @@ void DisplayWidget::focusOutEvent(QFocusEvent *event) {
   QOpenGLWidget::focusOutEvent(event);
 }
 
+void DisplayWidget::enterEvent(QEnterEvent *event) {
+  pointerInside_ = true;
+  updatePtpTarget();
+  QOpenGLWidget::enterEvent(event);
+}
+
 void DisplayWidget::leaveEvent(QEvent *event) {
+  pointerInside_ = false;
   if (ptpInput_) {
+    ptpInput_->setRawTargetActive(false);
     ptpInput_->cancel();
   }
   QOpenGLWidget::leaveEvent(event);
 }
 
+void DisplayWidget::hideEvent(QHideEvent *event) {
+  pointerInside_ = false;
+  if (ptpInput_) {
+    ptpInput_->setRawTargetActive(false);
+    ptpInput_->cancel();
+  }
+  QOpenGLWidget::hideEvent(event);
+}
+
 bool DisplayWidget::event(QEvent *event) {
   if (event->type() == QEvent::ScreenChangeInternal)
     scheduleResize();
+  if (event->type() == QEvent::WindowActivate) {
+    updatePtpTarget();
+  } else if (event->type() == QEvent::WindowDeactivate && ptpInput_) {
+    ptpInput_->setRawTargetActive(false);
+    ptpInput_->cancel();
+  }
   if (event->type() == QEvent::NativeGesture && ptpInput_ &&
       ptpInput_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
     event->accept();
