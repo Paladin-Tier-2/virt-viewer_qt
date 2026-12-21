@@ -1,4 +1,5 @@
 #include "vm/qemu_dbus.hpp"
+#include "input/mouse_wheel.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -45,7 +46,7 @@ void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
 
   static const bool trace = g_getenv("VQT_WHEEL_TRACE") != nullptr;
   if (trace) {
-    const int unit = supportsScroll_ ? 1 : 120;
+    const int unit = supportsScroll_ ? 1 : WheelUnitsPerDetent;
     std::fprintf(stderr, "sent %" G_GINT64_FORMAT " %d %d\n",
                  g_get_monotonic_time(), dx * unit, dy * unit);
   }
