@@ -1,0 +1,183 @@
+# Setup
+
+## Contents
+
+- [Requirements](#requirements)
+- [Configure the domain](#configure-the-domain)
+- [Launch](#launch)
+- [Settings and CLI overrides](#settings-and-cli-overrides)
+- [Native Precision Touchpad](#native-precision-touchpad)
+- [Windows clipboard sync](#windows-clipboard-sync)
+- [Dynamic resolution](#dynamic-resolution)
+
+For hardware-accelerated Windows graphics, custom QEMU flags, Venus cold-boot setup, Yttrium driver installation, and 240 Hz configuration, see [accelerated-display.md](accelerated-display.md).
+
+## Requirements
+
+Building requires these tools and libraries:
+
+- C++20 compiler
+- CMake 3.20+
+- Ninja
+- Qt 6
+- OpenGL and EGL
+- GIO (including `gio-unix`)
+- Pixman
+- libdrm headers
+- `pkg-config`
+
+At runtime, the viewer loads `libvirt.so.0`. Your user needs permission to open the domain graphics console and to start or resume the domain.
+
+See [README.md](../README.md#build-and-install) for build and install commands.
+
+## Configure the domain
+
+Shut down the domain first, then back up and edit its XML. Set `DOMAIN` to your libvirt domain name (the default is `win10`).
+
+1. Save a backup and open the domain XML:
+
+   ```sh
+   DOMAIN=win10
+   virsh -c qemu:///system dumpxml "$DOMAIN" > "$DOMAIN-backup.xml"
+   virsh -c qemu:///system edit "$DOMAIN"
+   ```
+
+2. Under `<devices>`, replace the existing SPICE or VNC `<graphics>` element with:
+
+   ```xml
+   <graphics type='dbus' p2p='yes'/>
+   ```
+
+3. If your QEMU backend and video device support DMA-BUF scanout, enable OpenGL on D-Bus:
+
+   ```xml
+   <graphics type='dbus' p2p='yes'>
+     <gl enable='yes'/>
+   </graphics>
+   ```
+
+For VirtIO GPU with Venus and 240 Hz support, follow [accelerated-display.md](accelerated-display.md#setup).
+
+## Launch
+
+Open **Virtual Machine Viewer (Qt)** in Plasma, or run:
+
+```sh
+DOMAIN=win10
+~/.local/bin/virt-viewer-qt --domain "$DOMAIN"
+```
+
+## Settings and CLI overrides
+
+Close the viewer before you edit `viewer.ini` or switch input modes.
+
+The viewer reads `~/.config/virt-viewer-qt/viewer.ini`. Defaults are domain `win10`, URI `qemu:///system`, and `mouse` input. Example files are installed in `~/.local/share/virt-viewer-qt/examples/`.
+
+To use native USB Precision Touchpad input by default:
+
+```ini
+[viewer]
+domain=win10
+uri=qemu:///system
+touchpad=native
+```
+
+Valid `touchpad` values are `mouse` and `native`. Put touchpad device settings in `touchpad.ini` next to `viewer.ini`.
+
+Set mouse wheel sensitivity in `viewer.ini`:
+
+```ini
+[mouse]
+scroll_gain=1.0
+```
+
+Use a value from `0.1` to `10`. A value of `0.5` sends one wheel step per two detents, and `2.0` sends two steps per detent. This applies to physical mouse wheels, including horizontal scroll and Ctrl+wheel. It does not change touchpad settings.
+
+CLI flags override saved settings for one launch:
+
+| Flag | Effect |
+| --- | --- |
+| `--domain <name>` | Override the domain name |
+| `--uri <uri>` | Override the libvirt URI |
+| `--mouse` | Use standard mouse input |
+| `--ptp-native` | Use native USB Precision Touchpad input |
+| `--mouse-scroll-gain <value>` | Override wheel sensitivity (`0.1` to `10`) |
+| `--help` | List all options, including PTP flags |
+
+## Native Precision Touchpad
+
+Native touchpad input uses the built-in Windows Precision Touchpad driver. 
+
+Build QEMU from the `qemu/` submodule (see [DEVELOPMENT.md](DEVELOPMENT.md#submodules)). Patching a different QEMU tree with [qemu-usb-ptp/README.md](https://github.com/Paladin-Tier-2/qemu-usb-ptp/blob/main/README.md) adds `usb-ptp` touchpad support only.
+
+Shut down the domain before you apply the generated XML.
+
+1. Dump the domain XML and generate a candidate XML with your compiled QEMU binary:
+
+   ```sh
+   DOMAIN=win10
+   QEMU_BIN=/opt/qemu-vqt/bin/qemu-system-x86_64
+   SOURCE_XML="$DOMAIN-pre-ptp.xml"
+   OUTPUT_XML="$DOMAIN-ptp.xml"
+
+   virsh -c qemu:///system dumpxml "$DOMAIN" > "$SOURCE_XML"
+   python3 qemu-usb-ptp/tools/prepare_native_ptp_xml.py --emulator "$QEMU_BIN" "$SOURCE_XML" "$OUTPUT_XML"
+   ```
+
+2. Review the diff and define the updated XML:
+
+   ```sh
+   diff -u "$SOURCE_XML" "$OUTPUT_XML" || true
+   virsh -c qemu:///system define "$OUTPUT_XML"
+   ```
+
+3. Launch with `--ptp-native`, or set `touchpad=native` in `viewer.ini`.
+
+## Windows Clipboard Sync
+
+The optional agent in `guest/` syncs text and PNG images over virtio-serial not dependent on input devices.
+
+Before you start, confirm that the domain has a virtio-serial controller and the guest has the Windows VirtIO serial driver. We will use a local tcp connection for this.
+
+1. Add this channel under `<devices>` in the domain XML:
+
+   ```xml
+   <channel type='tcp'>
+     <source mode='bind' host='127.0.0.1' service='47291'/>
+     <protocol type='raw'/>
+     <target type='virtio' name='org.local.touchpad.0'/>
+   </channel>
+   ```
+
+   Port `47291` is the host TCP port hardcoded in `bridge_client.cpp`. `org.local.touchpad.0` is the virtio-serial device name opened by `guest/GuestAgent.cs`.
+
+2. Copy `guest/` to Windows. Open PowerShell in that directory and run:
+
+   ```powershell
+   .\build.ps1
+   & "$env:TEMP\virt-viewer-qt-guest\win10-bridge-agent.exe"
+   ```
+
+3. Run the agent in the logged-in Windows desktop session. If Windows denies access to the serial device, run it as administrator.
+
+### Start at logon
+
+1. Copy `win10-bridge-agent.exe` to a permanent location.
+2. Press `Win+R` inside Windows and enter:
+
+   ```text
+   shell:startup
+   ```
+
+3. Create a shortcut to the executable in the opened folder.
+
+If the agent requires administrator privileges, use Task Scheduler instead.
+
+## Dynamic resolution
+
+Dynamic resolution comes from Vadim Rozenfeld's user-mode helper `viogpuap.exe` ([virtio-win/kvm-guest-drivers-windows](https://github.com/virtio-win/kvm-guest-drivers-windows), `yttrium-virtio-gpu/viogpu/viogpuap/viogpuap.cpp`), which Åke Rehnman packaged alongside the Yttrium driver with automatic `vgpusrv` service installation ([`1d67e5f8`](https://github.com/Paladin-Tier-2/yttrium-virtio-gpu/commit/1d67e5f86c684464e7954d6682da06a0fbaf6ce9)).
+
+`viogpuap.exe` listens for resolution-change events from the Windows VirtIO-GPU driver and applies the requested resolution through `SetDisplayConfig()`.
+
+If you want that feature without the Yttrium driver package, you can copy the exe and put it inside startup just like `win10-bridge-agent.exe`.
+

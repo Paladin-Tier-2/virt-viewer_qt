@@ -1,159 +1,51 @@
-
 # virt-viewer-qt
 
-A native Qt 6 viewer for QEMU/KVM virtual machines using the D-Bus display interface, with DMA-BUF rendering, native Precision Touchpad support, and bidirectional clipboard synchronization.
-
-
+A native Qt 6 viewer for QEMU/KVM virtual machines using QEMU's D-Bus display
+interface instead of SPICE or VNC. This bad boy can target Linux/Wayland hosts running
+accelerated Windows guests (with experimental paravirtualized drivers), with direct DMA-BUF presentation and native laptop touchpad input (optional), where `virt-viewer` falls back to GTK/SPICE and emulated mouse wheels.
 
 <p align="center">
   <img width="800" alt="virt-viewer-qt"
        src="https://github.com/user-attachments/assets/3aec06b9-9e06-42fe-bb62-2d7b98051593" />
 </p>
 
+## Features
+
+- Hardware-accelerated Windows graphics through VirtIO GPU and Vulkan/Venus, without GPU passthrough.
+- Extended Yttrium WDDM driver with refresh rates up to 240 Hz, tested at 2560×1440.
+- DMA-BUF and DMABUF3 (thank you, Christian Hergert) rendering over QEMU's D-Bus display interface.
+- Native Windows Precision Touchpad support with smooth panning, inertia, and pinch-to-zoom.
+- High-resolution mouse scrolling with configurable sensitivity.
+- Bidirectional text and image clipboard synchronization.
+
+### Why?
+Because the GTK virt-viewer honestly leaves a lot to be desired after using it for a year with KDE. For example, sometimes it will refuse to launch at the correct resolution and launch at the lowest res Windows can default to because fractional scaling scares it.
+
 ## Build and install
 
+Since some of the implementation is scattered across multiple projects where PRs can take a while, I have pinned my forks as submodules here. Choose what you need.
 ```sh
 git clone --recurse-submodules https://github.com/Paladin-Tier-2/virt-viewer_qt.git
 cd virt-viewer_qt
-```
-
-Use a C++20 compiler, CMake 3.20+, Ninja, Qt 6, OpenGL/EGL, GIO (including
-gio-unix), Pixman, libdrm headers and pkg-config. The viewer loads
-`libvirt.so.0` at runtime, your user needs permission to open the domain's
-graphics console and to start or resume it.
-
-```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build --output-on-failure
 cmake --install build --prefix "$HOME/.local"
 ```
 
-The installed desktop entry launches the viewer directly. When a local
-domain requests `x-venus-server-fdset`, the viewer starts it paused, hands
-the render server socket to QEMU and resumes it. Use the viewer for cold
-boots so the socket is ready before the guest initializes its GPU.
-This path requires GLib 2.68+, libvirt-qemu with FD passing, util-linux
-`setpriv` and `/usr/libexec/virgl_render_server`. The renderer uses the
-system Vulkan manifest selected by the domain's `VK_DRIVER_FILES`.
-Connections to running guests reuse the existing renderer.
+## Acknowledgements
 
-## VM configuration
+- [Åke Rehnman](https://github.com/arehnman) for [Yttrium](https://github.com/arehnman/yttrium-virtio-gpu), making hardware-accelerated Windows guests possible without GPU passthrough.
+- [Christian Hergert](https://github.com/chergert) for [DMABUF3 and D-Bus display improvements](https://blogs.gnome.org/chergert/2026/08/21/recent-developments-part-i/).
+- [Mikhail Malyshev](https://github.com/rucoder) for EDID parsing and VSync improvements ([#1740](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1740), [#1735](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1735)).
+- [Ngo Quoc Dat](https://github.com/datlechin) for refresh-rate-aware display modes ([#1767](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1767)).
 
-The viewer connects to an existing libvirt domain. Shut down the VM before
-changing its configuration, and back up the original XML.
+The latter two contributions were adapted to Yttrium's accelerated WDDM driver in [this PR](https://github.com/Paladin-Tier-2/yttrium-virtio-gpu/pull/1), with refresh rates tested up to 240 Hz.
 
-```sh
-virsh -c qemu:///system dumpxml win10 > win10-backup.xml
-virsh -c qemu:///system edit win10
-```
-
-Replace `win10` with your domain name. Under `<devices>`, replace the existing
-SPICE or VNC graphics element with:
-
-```xml
-<graphics type='dbus' p2p='yes'/>
-```
-
-For DMA-BUF rendering, use a video device and QEMU backend that support
-DMA-BUF scanout. Enable OpenGL on the D-Bus display if your configuration supports it:
-
-```xml
-<graphics type='dbus' p2p='yes'>
-  <gl enable='yes'/>
-</graphics>
-```
-
-Open **Virtual Machine Viewer (Qt)** in Plasma or run
-`~/.local/bin/virt-viewer-qt --domain win10`.
-
-## Settings
-
-The defaults are `win10`, `qemu:///system` and standard mouse input. To use
-a guest already configured with QEMU USB Precision Touchpad support, create
-`~/.config/virt-viewer-qt/viewer.ini` with these settings.
-
-```ini
-[viewer]
-domain=win10
-uri=qemu:///system
-touchpad=native
-```
-
-The supported input modes are `mouse` and `native`. Device settings stay in
-`touchpad.ini` alongside
-`viewer.ini`. Examples are installed in
-`~/.local/share/virt-viewer-qt/examples/`.
-
-For a single launch, `--domain`, `--uri`, and either `--mouse` or `--ptp-native`
-override the saved values. Close the current viewer before switching input modes.
-See `--help` for PTP options.
-
-Mouse wheel sensitivity can be set independently in `viewer.ini`:
-
-```ini
-[mouse]
-scroll_gain=1.0
-```
-
-Values between 0.1 and 10 are supported. A gain of 0.5 forwards one wheel
-step for every two detents; 2.0 forwards two steps per detent. This applies
-to physical mouse wheel events, including horizontal and Ctrl+wheel events,
-without changing the touchpad settings. Use `--mouse-scroll-gain` to override
-it for a single launch. Close the viewer before changing the setting.
-
-
-## Clipboard synchronization
-
-The optional Windows agent in `guest/` provides clipboard synchronization
-(text and PNG images) over the existing virtio-serial bridge, independently of
-which input mode is selected. Build it on Windows with `guest/build.ps1`.
-
-Add the following channel under `<devices>` in the libvirt domain XML:
-
-```xml
-<channel type='tcp'>
-  <source mode='bind' host='127.0.0.1' service='47291'/>
-  <protocol type='raw'/>
-  <target type='virtio' name='org.local.touchpad.0'/>
-</channel>
-```
-
-The VM needs a virtio-serial controller and the Windows VirtIO serial driver.
-Copy the `guest/` directory to Windows, open PowerShell in that directory and run:
-
-```powershell
-.\build.ps1
-& "$env:TEMP\virt-viewer-qt-guest\win10-bridge-agent.exe"
-```
-
-Run the agent in the logged-in Windows desktop session. If the serial device
-cannot be opened due to permissions, run it with elevated privileges. For
-automatic startup, configure a scheduled task to run the agent at user logon.
-Copy the executable to a permanent location before creating the task.
-
-## QEMU requirements
-
-The viewer works with standard QEMU builds that support the D-Bus display
-interface. For the full accelerated stack (Venus, DMABUF3, 8 ms D-Bus refresh,
-and native Precision Touchpad), build from the `qemu/` submodule or follow
-`qemu-usb-ptp/README.md` when patching another QEMU tree.
-
-If you cloned without `--recurse-submodules`, initialize the top-level
-submodules with:
-
-```sh
-git submodule update --init
-```
-
-Use the path to your compiled QEMU binary when running
-`qemu-usb-ptp/tools/prepare_native_ptp_xml.py --emulator`. Once the VM is
-configured, launch the viewer with `--ptp-native` or set `touchpad=native` in
-`viewer.ini` as shown above. Native touchpad input uses the built-in Windows
-Precision Touchpad driver and does not require the clipboard agent.
+And ofc to the QEMU, Mesa, virglrenderer, and VirtIO-Win contributors.
 
 ## Documentation
 
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — graphics stack submodules, PTP synchronization, clangd setup, and scroll/GPU diagnostics
-- [docs/accelerated-display.md](docs/accelerated-display.md) — accelerated display architecture, transport/fallback flags, and presentation measurements
-- [tools/wheel/README.md](tools/wheel/README.md) — physical mouse wheel test harness and protocol notes
+- [docs/SETUP.md](docs/SETUP.md) — dependencies, VM XML, input settings, and clipboard agent
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — graphics stack submodules, PTP sync workflow, clangd setup, and diagnostics
+- [docs/accelerated-display.md](docs/accelerated-display.md) — accelerated display architecture, Venus startup, Yttrium setup, and display options
+- [tools/wheel/README.md](tools/wheel/README.md) — physical mouse wheel harness and protocol notes
