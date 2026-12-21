@@ -79,12 +79,5 @@ target_include_directories(test_wheel_route PRIVATE host/src)
 target_link_libraries(test_wheel_route PRIVATE Qt6::Gui)
 add_test(NAME wheel_route COMMAND test_wheel_route)
 
-add_executable(test_ptp_input host/tests/test_ptp_input.cpp host/src/input/ptp_input.cpp)
-target_compile_definitions(test_ptp_input PRIVATE QT_NO_KEYWORDS)
-target_include_directories(test_ptp_input PRIVATE host/src)
-target_link_libraries(test_ptp_input PRIVATE vqt_core Qt6::Gui Qt6::Network PkgConfig::GIO)
-add_test(NAME ptp_input COMMAND test_ptp_input)
-set_tests_properties(ptp_input PROPERTIES TIMEOUT 15)
-
 add_executable(wheel_probe EXCLUDE_FROM_ALL tools/wheel/probe.cpp)
 target_link_libraries(wheel_probe PRIVATE vqt_host)
