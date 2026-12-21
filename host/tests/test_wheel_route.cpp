@@ -16,8 +16,8 @@ int main() {
   };
   CHECK(vqt::waylandWheel(wheel({0, -120}), true));
   CHECK(vqt::waylandWheel(wheel({15, 0}), true));
+  CHECK(vqt::waylandWheel(wheel({0, -120}, {0, -15}), true));
   CHECK(!vqt::waylandWheel(wheel({0, 120}), false));
-  CHECK(!vqt::waylandWheel(wheel({0, -120}, {0, -10}), true));
   CHECK(!vqt::waylandWheel(wheel({0, -120}, {}, Qt::NoScrollPhase,
                                   Qt::MouseEventSynthesizedBySystem), true));
   for (auto phase : {Qt::ScrollBegin, Qt::ScrollUpdate, Qt::ScrollEnd,
