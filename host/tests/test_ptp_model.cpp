@@ -54,37 +54,34 @@ void testSubThresholdPanSuppressesTap() {
     CHECK(!model.active());
 }
 
-void testEdgeRecenterAndContinuousScroll() {
+void testDiagonalClampAndReversal() {
     PtpContactModel model;
-    const auto start = model.onTouchpadScroll(20.0F, 20.0F, false, Ms(10));
+    const auto start = model.onTouchpadScroll(10.0F, 10.0F, false, Ms(10));
     const auto id0 = start[0].contacts[0].id;
     const auto id1 = start[0].contacts[1].id;
-
-    // Crossing the virtual surface border lifts the old pair and touches down
-    // a fresh pair at center so continuous scrolling never stalls.
-    const auto recenter = model.onTouchpadScroll(3000.0F, 3000.0F, false, Ms(20));
-    CHECK(recenter.size() == 2);
-    CHECK(recenter[0].contacts[0].id == id0 && recenter[0].contacts[1].id == id1);
-    CHECK(recenter[0].contacts[0].confidence && !recenter[0].contacts[0].tipSwitch);
-    CHECK(recenter[1].contacts[0].id != id0 && recenter[1].contacts[1].id != id1);
-    CHECK(recenter[1].contacts[0].confidence && recenter[1].contacts[0].tipSwitch);
-    CHECK(recenter[1].contacts[0].y == 3000 && recenter[1].contacts[1].y == 3000);
-    CHECK(recenter[1].contacts[1].x - recenter[1].contacts[0].x == 480);
-
-    const auto next = model.onTouchpadScroll(10.0F, 10.0F, false, Ms(28));
-    CHECK(next.size() == 1);
-    CHECK(next[0].contacts[0].id == recenter[1].contacts[0].id);
-    CHECK(next[0].contacts[0].x == recenter[1].contacts[0].x + 32);
-    CHECK(next[0].contacts[0].y == recenter[1].contacts[0].y + 32);
-
-    const auto reverse = model.onTouchpadScroll(-10.0F, -10.0F, false, Ms(36));
-    CHECK(reverse.size() == 1);
-    CHECK(reverse[0].contacts[0].x == recenter[1].contacts[0].x);
-    CHECK(reverse[0].contacts[0].y == recenter[1].contacts[0].y);
-
-    const auto lift = model.onTouchpadScroll(0.0F, 0.0F, true, Ms(44));
-    CHECK(lift.size() == 1 && lift[0].contacts[0].confidence && !lift[0].contacts[0].tipSwitch);
-    CHECK(lift[0].contacts[0].id == recenter[1].contacts[0].id);
+    auto move = [&](float dx, float dy, std::uint64_t time) {
+        const auto frames = model.onTouchpadScroll(dx, dy, false, Ms(time));
+        CHECK(frames.size() == 1);
+        CHECK(frames[0].contacts[0].id == id0 && frames[0].contacts[1].id == id1);
+        CHECK(frames[0].contacts[0].tipSwitch && frames[0].contacts[1].tipSwitch);
+        CHECK(frames[0].contacts[1].x - frames[0].contacts[0].x == 480);
+        CHECK(frames[0].contacts[0].y == frames[0].contacts[1].y);
+        return frames[0];
+    };
+    const auto bottomRight = move(3000.0F, 3000.0F, 20);
+    CHECK(bottomRight.contacts[1].x == 7880 && bottomRight.contacts[0].y == 5880);
+    CHECK(move(3000.0F, 3000.0F, 30).contacts == bottomRight.contacts);
+    const auto reverse = move(-10.0F, -10.0F, 40);
+    CHECK(reverse.contacts[0].x == bottomRight.contacts[0].x - 32);
+    CHECK(reverse.contacts[0].y == bottomRight.contacts[0].y - 32);
+    const auto topLeft = move(-3000.0F, -3000.0F, 50);
+    CHECK(topLeft.contacts[0].x == 120 && topLeft.contacts[0].y == 120);
+    CHECK(move(-3000.0F, -3000.0F, 60).contacts == topLeft.contacts);
+    const auto back = move(10.0F, 10.0F, 70);
+    CHECK(back.contacts[0].x == 152 && back.contacts[0].y == 152);
+    const auto lift = model.onTouchpadScroll(0.0F, 0.0F, true, Ms(80));
+    CHECK(lift.size() == 1 && !lift[0].contacts[0].tipSwitch);
+    CHECK(lift[0].contacts[0].id == id0);
 }
 
 void testPinchArmedAbortRotateImmunityAndScaling() {
@@ -157,25 +154,32 @@ void testConfigurableGainPreservesPinch() {
     CHECK(pa == pb);
 }
 
-void testWidePadHorizontalRecenter() {
+void testWidePadHorizontalReversal() {
     PtpContactModel model;
     const auto start = model.onTouchpadScroll(726.0F, 0.0F, false, Ms(10));
     CHECK(start.size() == 2);
     CHECK(start[1].contacts[0].x - start[0].contacts[0].x == 2323);
     const auto id0 = start[0].contacts[0].id;
-
-    const auto right = model.onTouchpadScroll(2000.0F, 0.0F, false, Ms(20));
-    CHECK(right.size() == 2);
-    CHECK(right[0].contacts[0].id == id0 && !right[0].contacts[0].tipSwitch);
-    CHECK(right[1].contacts[0].id != id0 && right[1].contacts[0].tipSwitch);
-    CHECK(right[1].contacts[1].x - right[1].contacts[0].x == 480);
-
-    const auto moved = model.onTouchpadScroll(10.0F, 0.0F, false, Ms(28));
-    CHECK(moved.size() == 1 && moved[0].contacts[0].x == right[1].contacts[0].x + 32);
-
-    const auto lift = model.onTouchpadScroll(0.0F, 0.0F, true, Ms(36));
+    const auto id1 = start[0].contacts[1].id;
+    auto move = [&](float dx, std::uint64_t time) {
+        const auto frames = model.onTouchpadScroll(dx, 0.0F, false, Ms(time));
+        CHECK(frames.size() == 1);
+        CHECK(frames[0].contacts[0].id == id0 && frames[0].contacts[1].id == id1);
+        CHECK(frames[0].contacts[0].tipSwitch && frames[0].contacts[1].tipSwitch);
+        CHECK(frames[0].contacts[1].x - frames[0].contacts[0].x == 480);
+        return frames[0];
+    };
+    const auto right = move(2000.0F, 20);
+    CHECK(right.contacts[1].x == 7880);
+    CHECK(move(2000.0F, 30).contacts[0].x == right.contacts[0].x);
+    CHECK(move(-10.0F, 40).contacts[0].x == right.contacts[0].x - 32);
+    const auto left = move(-3000.0F, 50);
+    CHECK(left.contacts[0].x == 120);
+    CHECK(move(-2000.0F, 60).contacts[0].x == left.contacts[0].x);
+    CHECK(move(10.0F, 70).contacts[0].x == left.contacts[0].x + 32);
+    const auto lift = model.onTouchpadScroll(0.0F, 0.0F, true, Ms(80));
     CHECK(lift.size() == 1 && !lift[0].contacts[0].tipSwitch);
-    CHECK(lift[0].contacts[0].id == right[1].contacts[0].id);
+    CHECK(lift[0].contacts[0].id == id0);
 }
 
 void testNonFiniteInputCancelsActiveGesture() {
@@ -196,11 +200,11 @@ void testNonFiniteInputCancelsActiveGesture() {
 int main() {
     testPanInvariantRadiusAndCleanLift();
     testSubThresholdPanSuppressesTap();
-    testEdgeRecenterAndContinuousScroll();
+    testDiagonalClampAndReversal();
     testPinchArmedAbortRotateImmunityAndScaling();
     testScanTimeWraparoundAndIdRotation();
     testConfigurableGainPreservesPinch();
-    testWidePadHorizontalRecenter();
+    testWidePadHorizontalReversal();
     testNonFiniteInputCancelsActiveGesture();
     std::cout << "test_ptp_model: OK\n";
     return 0;

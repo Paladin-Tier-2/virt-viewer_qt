@@ -20,10 +20,6 @@
 namespace vqt {
 namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
-// Match 125 Hz PTP stationary reporting after idle without firing mid-scroll at 60 Hz+.
-constexpr int StationaryIdleMs = 20;
-constexpr int StationaryRepeatMs = 8;
-constexpr int InactivityFinishMs = 400;
 // Keep QEMU's 400 ms usb-ptp watchdog alive during motionless raw-evdev holds.
 constexpr int RawKeepaliveMs = 150;
 
@@ -134,7 +130,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     model_ = ptp::PtpContactModel(config);
     qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
             << "mm, logical maxima" << config.maxX << config.maxY;
-    keepalive_.setSingleShot(true);
+    keepalive_.setInterval(100);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
         sendFrames(model_.onKeepalive(nowNs()), FrameSource::Keepalive);
@@ -144,8 +140,8 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     connect(&noPhaseEnd_, &QTimer::timeout, this, [this] { finishPan(); });
     // Avoid indefinitely holding virtual contacts when a compositor loses End.
     inactivity_.setSingleShot(true);
-    inactivity_.setInterval(InactivityFinishMs);
-    connect(&inactivity_, &QTimer::timeout, this, [this] { finishActive(); });
+    inactivity_.setInterval(750);
+    connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
     rawKeepalive_.setSingleShot(true);
     rawKeepalive_.setTimerType(Qt::PreciseTimer);
     connect(&rawKeepalive_, &QTimer::timeout, this, [this] {
@@ -293,10 +289,8 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, FrameSource sou
         }
     }
     if (model_.active()) {
-        if (source == FrameSource::Keepalive) {
-            keepalive_.start(StationaryRepeatMs);
-        } else if (!frames.empty()) {
-            keepalive_.start(StationaryIdleMs);
+        if (!keepalive_.isActive()) {
+            keepalive_.start();
         }
     } else {
         keepalive_.stop();
@@ -316,19 +310,6 @@ void PtpInput::noteInput() {
 void PtpInput::finishPan() {
     noPhaseEnd_.stop();
     sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, nowNs()), FrameSource::Wayland);
-}
-
-void PtpInput::finishActive() {
-    if (hasRawTouchpad()) {
-        return;
-    }
-    if (!model_.active() && !model_.armed()) {
-        return;
-    }
-    noPhaseEnd_.stop();
-    const auto now = nowNs();
-    sendFrames(model_.onTouchpadScroll(0.0F, 0.0F, true, now), FrameSource::Wayland);
-    sendFrames(model_.onPinchEnd(now), FrameSource::Wayland);
 }
 
 void PtpInput::cancel() {

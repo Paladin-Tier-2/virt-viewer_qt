@@ -85,9 +85,6 @@ void DisplayWidget::updatePtpTarget() {
 void DisplayWidget::mouseMoveEvent(QMouseEvent *event) {
   pointerInside_ = true;
   updatePtpTarget();
-  if (ptpInput_) {
-    ptpInput_->finishActive();
-  }
   sendPointerPosition(event->position());
   event->accept();
 }
@@ -96,9 +93,6 @@ void DisplayWidget::mousePressEvent(QMouseEvent *event) {
   setFocus(Qt::MouseFocusReason);
   pointerInside_ = true;
   updatePtpTarget();
-  if (ptpInput_) {
-    ptpInput_->finishActive();
-  }
   sendPointerPosition(event->position());
   std::uint32_t button = 0;
   switch (event->button()) {

@@ -28,7 +28,6 @@ public:
     void setRawTargetActive(bool active);
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
-    void finishActive();
     void cancel();
 
 private:
