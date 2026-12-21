@@ -76,9 +76,7 @@ void DisplayWidget::setPtpInput(PtpInput *input) {
 
 void DisplayWidget::updatePtpTarget() {
   if (ptpInput_) {
-    const bool active = isVisible() && (isActiveWindow() || hasFocus()) &&
-                        (pointerInside_ || underMouse());
-    ptpInput_->setRawTargetActive(active);
+    ptpInput_->setRawTargetActive(isVisible() && (pointerInside_ || underMouse()));
   }
 }
 
@@ -159,6 +157,7 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
   pointerInside_ = true;
+  updatePtpTarget();
   if (traceFrames()) {
     const auto delta = event->pixelDelta().isNull() ? event->angleDelta() : event->pixelDelta();
     traceFrame(0, "wheel", event->timestamp(), delta.y() ? delta.y() : delta.x());
@@ -206,14 +205,8 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
   event->accept();
 }
 
-void DisplayWidget::focusInEvent(QFocusEvent *event) {
-  updatePtpTarget();
-  QOpenGLWidget::focusInEvent(event);
-}
-
 void DisplayWidget::focusOutEvent(QFocusEvent *event) {
-  if (ptpInput_) {
-    ptpInput_->setRawTargetActive(false);
+  if (ptpInput_ && (!ptpInput_->hasRawTouchpad() || !pointerInside_)) {
     ptpInput_->cancel();
   }
   if (qemuClient_ != nullptr) {
@@ -261,12 +254,6 @@ void DisplayWidget::hideEvent(QHideEvent *event) {
 bool DisplayWidget::event(QEvent *event) {
   if (event->type() == QEvent::ScreenChangeInternal)
     scheduleResize();
-  if (event->type() == QEvent::WindowActivate) {
-    updatePtpTarget();
-  } else if (event->type() == QEvent::WindowDeactivate && ptpInput_) {
-    ptpInput_->setRawTargetActive(false);
-    ptpInput_->cancel();
-  }
   if (event->type() == QEvent::NativeGesture && ptpInput_ &&
       ptpInput_->nativeGesture(static_cast<QNativeGestureEvent *>(event))) {
     event->accept();
