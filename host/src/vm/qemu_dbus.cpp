@@ -160,37 +160,34 @@ void QemuDbusClient::replyAll(const Replies &replies, const char *error) {
 }
 
 void QemuDbusClient::discardQueuedUpdates(const char *error) {
-  if (captureSource_) {
-    g_source_remove(captureSource_);
-    captureSource_ = 0;
-  }
+  cancelCapture();
   replyAll(queuedUpdates_, error);
   queuedUpdates_.clear();
   damage_ = {};
 }
 
+// Only discard outstanding methods after any submitted GPU read has finished.
+void QemuDbusClient::discardOutstandingMethods(const char *error) {
+  discardQueuedUpdates(error);
+  replyAll(deferredMethods_, error);
+  deferredMethods_.clear();
+}
+
 bool QemuDbusClient::prepareClose(std::function<void()> ready) {
   closing_ = true;
-  if (captureSource_) {
-    g_source_remove(captureSource_);
-    captureSource_ = 0;
-  }
+  cancelCapture();
   if (pendingFence_) {
     closeReady_ = std::move(ready);
     return false;
   }
-  discardQueuedUpdates();
-  replyAll(deferredMethods_, nullptr);
-  deferredMethods_.clear();
+  discardOutstandingMethods();
   return true;
 }
 
 void QemuDbusClient::finishFence(bool success) {
   completeRead(success);
   if (closing_) {
-    discardQueuedUpdates();
-    replyAll(deferredMethods_, nullptr);
-    deferredMethods_.clear();
+    discardOutstandingMethods();
     auto ready = std::exchange(closeReady_, std::function<void()>{});
     if (ready) {
       ready();
@@ -210,10 +207,7 @@ void QemuDbusClient::finishFence(bool success) {
 }
 
 void QemuDbusClient::captureUpdates() {
-  if (captureSource_) {
-    g_source_remove(captureSource_);
-    captureSource_ = 0;
-  }
+  cancelCapture();
   pendingReplies_.swap(queuedUpdates_);
   try {
     captureId_ = damage_.id;

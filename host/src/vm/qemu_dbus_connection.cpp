@@ -202,14 +202,9 @@ QemuDbusClient::~QemuDbusClient() {
 }
 
 void QemuDbusClient::release() noexcept {
-  if (captureSource_) {
-    g_source_remove(captureSource_);
-    captureSource_ = 0;
-  }
+  cancelCapture();
   drainRead();
-  discardQueuedUpdates("Viewer closing");
-  replyAll(deferredMethods_, "Viewer closing");
-  deferredMethods_.clear();
+  discardOutstandingMethods("Viewer closing");
   if (poolRegistration_ && listenerConnection_) {
     g_dbus_connection_unregister_object(listenerConnection_, poolRegistration_);
     poolRegistration_ = 0;

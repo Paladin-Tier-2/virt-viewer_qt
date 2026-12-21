@@ -82,8 +82,15 @@ private:
   std::uint64_t captureId_ = 0;
   Replies queuedUpdates_;
   guint captureSource_ = 0;
+  void cancelCapture() noexcept {
+    if (captureSource_) {
+      g_source_remove(captureSource_);
+      captureSource_ = 0;
+    }
+  }
   void captureUpdates();
   void discardQueuedUpdates(const char *error = nullptr);
+  void discardOutstandingMethods(const char *error = nullptr);
   void finishFence(bool success);
   Replies deferredMethods_;
   bool closing_ = false;
@@ -103,6 +110,7 @@ private:
   std::map<std::uint64_t, DmaBufLayout> layouts_;
   void dispatchDmaBuf3(const char *method, GVariant *parameters,
                        GDBusMethodInvocation *invocation);
+  void replyDmaBuf3Capabilities(GDBusMethodInvocation *invocation);
   void registerBuffer(GVariant *parameters, GDBusMethodInvocation *invocation);
   static void releaseBuffer(GDBusMethodInvocation *invocation);
   std::uint64_t registrations_ = 0, presents_ = 0;

@@ -104,27 +104,29 @@ void QemuDbusClient::registerBuffer(GVariant *args,
   reply(Ok, "");
 }
 
+void QemuDbusClient::replyDmaBuf3Capabilities(GDBusMethodInvocation *call) {
+  GVariantBuilder formats;
+  g_variant_builder_init(&formats, G_VARIANT_TYPE("a(utu)"));
+  formats_ = callbacks_.pool.formats();
+  for (auto format : formats_)
+    g_variant_builder_add(&formats, "(utu)", format.fourcc, format.modifier,
+                          1u);
+  GVariantDict limits;
+  g_variant_dict_init(&limits, nullptr);
+  g_variant_dict_insert(&limits, "max-buffers", "u", MaxBuffers);
+  g_variant_dict_insert(&limits, "max-planes", "u", 1u);
+  g_variant_dict_insert(&limits, "max-damage-rects", "u", MaxDamage);
+  g_variant_dict_insert(&limits, "max-width", "u", scanout::MaxDimension);
+  g_variant_dict_insert(&limits, "max-height", "u", scanout::MaxDimension);
+  g_dbus_method_invocation_return_value(
+      call, g_variant_new("(uua(utu)@a{sv})", 1u, 1u, &formats,
+                          g_variant_dict_end(&limits)));
+}
+
 void QemuDbusClient::dispatchDmaBuf3(const char *method, GVariant *args,
                                      GDBusMethodInvocation *call) {
-  if (g_str_equal(method, "GetCapabilities")) {
-    GVariantBuilder formats;
-    g_variant_builder_init(&formats, G_VARIANT_TYPE("a(utu)"));
-    formats_ = callbacks_.pool.formats();
-    for (auto format : formats_)
-      g_variant_builder_add(&formats, "(utu)", format.fourcc, format.modifier,
-                            1u);
-    GVariantDict limits;
-    g_variant_dict_init(&limits, nullptr);
-    g_variant_dict_insert(&limits, "max-buffers", "u", MaxBuffers);
-    g_variant_dict_insert(&limits, "max-planes", "u", 1u);
-    g_variant_dict_insert(&limits, "max-damage-rects", "u", MaxDamage);
-    g_variant_dict_insert(&limits, "max-width", "u", scanout::MaxDimension);
-    g_variant_dict_insert(&limits, "max-height", "u", scanout::MaxDimension);
-    g_dbus_method_invocation_return_value(
-        call, g_variant_new("(uua(utu)@a{sv})", 1u, 1u, &formats,
-                            g_variant_dict_end(&limits)));
-    return;
-  }
+  if (g_str_equal(method, "GetCapabilities"))
+    return replyDmaBuf3Capabilities(call);
   if (g_str_equal(method, "RegisterBuffer"))
     return registerBuffer(args, call);
 
