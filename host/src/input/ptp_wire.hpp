@@ -28,7 +28,8 @@ public:
     }
 
     std::uint16_t scanTime(std::uint64_t timestampNs) noexcept {
-        std::uint64_t tick = timestampNs / 100'000ULL;
+        constexpr std::uint64_t ScanTimeUnitNs = 100'000ULL;
+        std::uint64_t tick = timestampNs / ScanTimeUnitNs;
         if (hasLastScanTime_ && tick <= lastScanTick_) {
             tick = lastScanTick_ + 1U;
         }

@@ -20,6 +20,14 @@
 namespace vqt {
 namespace {
 constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
+constexpr int ConnectionTimeoutMs = 1500;
+constexpr int GeometryHandshakeTimeoutMs = 2000;
+
+// Timers for the legacy Qt gesture fallback, not the raw evdev path.
+constexpr int LegacyKeepaliveMs = 100;
+constexpr int LegacyNoPhaseEndMs = 160;
+constexpr int LegacyInactivityTimeoutMs = 750;
+
 // Keep QEMU's 400 ms usb-ptp watchdog alive during motionless raw-evdev holds.
 constexpr int RawKeepaliveMs = 150;
 
@@ -57,7 +65,7 @@ void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
         if (hello.size() == 12) {
             break;
         }
-        const auto remaining = 2000 - timer.elapsed();
+        const auto remaining = GeometryHandshakeTimeoutMs - timer.elapsed();
         if (remaining <= 0 || !transport.waitForReadyRead(static_cast<int>(remaining))) {
             throw std::runtime_error("Native QEMU PTP configuration handshake timed out");
         }
@@ -102,7 +110,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
             throw std::runtime_error("Invalid native PTP port");
         }
         nativeSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
-        if (!nativeSocket_.waitForConnected(1500)) {
+        if (!nativeSocket_.waitForConnected(ConnectionTimeoutMs)) {
             throw std::runtime_error("Native QEMU PTP connection failed: "
                                      + nativeSocket_.errorString().toStdString());
         }
@@ -111,7 +119,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
         connect(&nativeSocket_, &QTcpSocket::disconnected, this, disconnected);
     } else {
         socket_.connectToServer(nativePath);
-        if (!socket_.waitForConnected(1500)) {
+        if (!socket_.waitForConnected(ConnectionTimeoutMs)) {
             throw std::runtime_error("Native QEMU PTP socket failed: "
                                      + socket_.errorString().toStdString());
         }
@@ -130,17 +138,17 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     model_ = ptp::PtpContactModel(config);
     qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
             << "mm, logical maxima" << config.maxX << config.maxY;
-    keepalive_.setInterval(100);
+    keepalive_.setInterval(LegacyKeepaliveMs);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this, [this] {
         sendFrames(model_.onKeepalive(nowNs()), FrameSource::Keepalive);
     });
     noPhaseEnd_.setSingleShot(true);
-    noPhaseEnd_.setInterval(160);
+    noPhaseEnd_.setInterval(LegacyNoPhaseEndMs);
     connect(&noPhaseEnd_, &QTimer::timeout, this, [this] { finishPan(); });
     // Avoid indefinitely holding virtual contacts when a compositor loses End.
     inactivity_.setSingleShot(true);
-    inactivity_.setInterval(750);
+    inactivity_.setInterval(LegacyInactivityTimeoutMs);
     connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
     rawKeepalive_.setSingleShot(true);
     rawKeepalive_.setTimerType(Qt::PreciseTimer);
