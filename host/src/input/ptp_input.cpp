@@ -343,7 +343,10 @@ bool PtpInput::wheel(QWheelEvent *event) {
     const auto *device = event->device();
     const bool isTouchpad = device && device->type() == QInputDevice::DeviceType::TouchPad;
     const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
-    if (hasRawTouchpad() && rawTargetActive_ && isTouchpad) {
+    if (hasRawTouchpad()) {
+        if (!isTouchpad) {
+            return false;
+        }
         if (logGestures_) {
             qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta()
                     << event->phase() << "route= evdev-swallow";
@@ -389,7 +392,7 @@ bool PtpInput::wheel(QWheelEvent *event) {
 }
 
 bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
-    if (hasRawTouchpad() && rawTargetActive_) {
+    if (hasRawTouchpad()) {
         if (logGestures_) {
             qInfo() << "[ptp] native" << event->gestureType() << "route= evdev-swallow";
         }
