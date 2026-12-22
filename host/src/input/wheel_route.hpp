@@ -8,8 +8,8 @@ namespace vqt {
 // events alike. Physical wheel events have NoScrollPhase even when the
 // compositor also populates pixelDelta alongside angleDelta.
 inline bool waylandWheel(const QWheelEvent &event, bool wayland) noexcept {
-  return wayland && event.source() == Qt::MouseEventNotSynthesized &&
-         event.phase() == Qt::NoScrollPhase && !event.angleDelta().isNull();
+    return wayland && event.source() == Qt::MouseEventNotSynthesized &&
+           event.phase() == Qt::NoScrollPhase && !event.angleDelta().isNull();
 }
 
 } // namespace vqt

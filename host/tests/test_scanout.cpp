@@ -17,26 +17,20 @@ using vqt::scanout::packedBufferFits;
 using vqt::scanout::packedBufferSize;
 using vqt::scanout::updateRegionFits;
 
-void testDrmFormatsDetermineRowBytes()
-{
+void testDrmFormatsDetermineRowBytes() {
     CHECK(vqt::scanout::drmBytesPerPixel(DRM_FORMAT_XRGB8888) == 4);
     CHECK(vqt::scanout::drmBytesPerPixel(DRM_FORMAT_RGB888) == 3);
     CHECK(vqt::scanout::drmBytesPerPixel(DRM_FORMAT_RGB565) == 2);
     CHECK(vqt::scanout::drmBytesPerPixel(DRM_FORMAT_RGB332) == 1);
     CHECK(!vqt::scanout::drmBytesPerPixel(DRM_FORMAT_NV12));
 
-    CHECK(!packedBufferSize(1920, 1080, 1920 * 4 - 1, 4,
-                            MaxBufferBytes));
-    CHECK(packedBufferSize(1920, 1080, 1920 * 4, 4, MaxBufferBytes)
-          == 1920ULL * 4 * 1080);
-    CHECK(packedBufferSize(1920, 1080, 1920 * 3, 3, MaxBufferBytes)
-          == 1920ULL * 3 * 1080);
+    CHECK(!packedBufferSize(1920, 1080, 1920 * 4 - 1, 4, MaxBufferBytes));
+    CHECK(packedBufferSize(1920, 1080, 1920 * 4, 4, MaxBufferBytes) == 1920ULL * 4 * 1080);
+    CHECK(packedBufferSize(1920, 1080, 1920 * 3, 3, MaxBufferBytes) == 1920ULL * 3 * 1080);
 }
 
-void testSoftwareBuffersValidateFormatStrideAndLength()
-{
-    const auto bpp =
-        vqt::scanout::softwareBytesPerPixel(PIXMAN_x8r8g8b8);
+void testSoftwareBuffersValidateFormatStrideAndLength() {
+    const auto bpp = vqt::scanout::softwareBytesPerPixel(PIXMAN_x8r8g8b8);
     CHECK(bpp == 4);
     CHECK(!vqt::scanout::softwareBytesPerPixel(PIXMAN_a8));
     CHECK(packedBufferFits(64, 32, 256, *bpp, MaxBufferBytes, 8192));
@@ -46,20 +40,17 @@ void testSoftwareBuffersValidateFormatStrideAndLength()
                             std::numeric_limits<std::size_t>::max()));
 }
 
-void testUpdateRegionsAreBoundedWithoutSignedOverflow()
-{
+void testUpdateRegionsAreBoundedWithoutSignedOverflow() {
     CHECK(updateRegionFits(0, 0, 10, 8, 10, 8));
     CHECK(updateRegionFits(5, 6, 5, 2, 10, 8));
     CHECK(!updateRegionFits(-1, 0, 2, 1, 10, 8));
     CHECK(!updateRegionFits(0, 0, 0, 1, 10, 8));
     CHECK(!updateRegionFits(9, 0, 2, 1, 10, 8));
     CHECK(!updateRegionFits(std::numeric_limits<std::int32_t>::max(), 0,
-                            std::numeric_limits<std::int32_t>::max(), 1,
-                            10, 8));
+                            std::numeric_limits<std::int32_t>::max(), 1, 10, 8));
 }
 
-void run()
-{
+void run() {
     testDrmFormatsDetermineRowBytes();
     testSoftwareBuffersValidateFormatStrideAndLength();
     testUpdateRegionsAreBoundedWithoutSignedOverflow();
@@ -78,14 +69,13 @@ void run()
     CHECK(damage.full && damage.count == 32);
 }
 
-}
+} // namespace
 
-int main()
-{
+int main() {
     try {
         run();
         return EXIT_SUCCESS;
-    } catch (const std::exception& error) {
+    } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;
     }

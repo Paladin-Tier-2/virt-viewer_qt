@@ -9,8 +9,8 @@ namespace vqt::wire {
 namespace {
 
 constexpr std::array<std::uint8_t, 4> Magic{'V', 'Q', 'T', '1'};
-constexpr std::uint8_t Version = 1;
-constexpr std::uint8_t ClipboardTextType = 2;
+constexpr std::uint8_t Version            = 1;
+constexpr std::uint8_t ClipboardTextType  = 2;
 constexpr std::uint8_t ClipboardImageType = 3;
 constexpr std::array<std::uint8_t, 8> PngSignature{
     0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
@@ -23,27 +23,23 @@ struct EncodedPayload {
 
 using PayloadResult = std::variant<EncodedPayload, FrameError>;
 
-void appendU16(Bytes& bytes, std::uint16_t value)
-{
+void appendU16(Bytes &bytes, std::uint16_t value) {
     bytes.push_back(static_cast<std::uint8_t>(value & 0xffU));
     bytes.push_back(static_cast<std::uint8_t>((value >> 8U) & 0xffU));
 }
 
-void appendU32(Bytes& bytes, std::uint32_t value)
-{
+void appendU32(Bytes &bytes, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8) {
         bytes.push_back(static_cast<std::uint8_t>((value >> shift) & 0xffU));
     }
 }
 
-std::uint16_t readU16(std::span<const std::uint8_t> bytes, std::size_t offset)
-{
-    return static_cast<std::uint16_t>(bytes[offset])
-        | static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[offset + 1]) << 8U);
+std::uint16_t readU16(std::span<const std::uint8_t> bytes, std::size_t offset) {
+    return static_cast<std::uint16_t>(bytes[offset]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[offset + 1]) << 8U);
 }
 
-std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset)
-{
+std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset) {
     std::uint32_t value = 0;
     for (unsigned index = 0; index < 4; ++index) {
         value |= static_cast<std::uint32_t>(bytes[offset + index]) << (index * 8U);
@@ -51,8 +47,7 @@ std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset)
     return value;
 }
 
-bool validUtf8(std::span<const std::uint8_t> bytes)
-{
+bool validUtf8(std::span<const std::uint8_t> bytes) {
     std::size_t index = 0;
     while (index < bytes.size()) {
         const std::uint8_t first = bytes[index];
@@ -62,20 +57,20 @@ bool validUtf8(std::span<const std::uint8_t> bytes)
         }
 
         std::size_t continuationCount = 0;
-        std::uint32_t codePoint = 0;
-        std::uint32_t minimum = 0;
+        std::uint32_t codePoint       = 0;
+        std::uint32_t minimum         = 0;
         if (first >= 0xc2U && first <= 0xdfU) {
             continuationCount = 1;
-            codePoint = first & 0x1fU;
-            minimum = 0x80U;
+            codePoint         = first & 0x1fU;
+            minimum           = 0x80U;
         } else if (first >= 0xe0U && first <= 0xefU) {
             continuationCount = 2;
-            codePoint = first & 0x0fU;
-            minimum = 0x800U;
+            codePoint         = first & 0x0fU;
+            minimum           = 0x800U;
         } else if (first >= 0xf0U && first <= 0xf4U) {
             continuationCount = 3;
-            codePoint = first & 0x07U;
-            minimum = 0x10000U;
+            codePoint         = first & 0x07U;
+            minimum           = 0x10000U;
         } else {
             return false;
         }
@@ -92,8 +87,8 @@ bool validUtf8(std::span<const std::uint8_t> bytes)
             codePoint = (codePoint << 6U) | (byte & 0x3fU);
         }
 
-        if (codePoint < minimum || codePoint > 0x10ffffU
-            || (codePoint >= 0xd800U && codePoint <= 0xdfffU)) {
+        if (codePoint < minimum || codePoint > 0x10ffffU ||
+            (codePoint >= 0xd800U && codePoint <= 0xdfffU)) {
             return false;
         }
         index += continuationCount + 1;
@@ -101,21 +96,19 @@ bool validUtf8(std::span<const std::uint8_t> bytes)
     return true;
 }
 
-bool hasPngSignature(std::span<const std::uint8_t> bytes)
-{
-    return bytes.size() >= PngSignature.size()
-        && std::equal(PngSignature.begin(), PngSignature.end(), bytes.begin());
+bool hasPngSignature(std::span<const std::uint8_t> bytes) {
+    return bytes.size() >= PngSignature.size() &&
+           std::equal(PngSignature.begin(), PngSignature.end(), bytes.begin());
 }
 
-PayloadResult encodePayload(const Message& message)
-{
-    return std::visit([](const auto& payload) -> PayloadResult {
+PayloadResult encodePayload(const Message &message) {
+    return std::visit([](const auto &payload) -> PayloadResult {
         using T = std::decay_t<decltype(payload)>;
         if constexpr (std::is_same_v<T, ClipboardTextUtf8>) {
             if (payload.text.size() > MaxTextBytes) {
                 return FrameError::PayloadTooLarge;
             }
-            const auto* data = reinterpret_cast<const std::uint8_t*>(payload.text.data());
+            const auto *data = reinterpret_cast<const std::uint8_t *>(payload.text.data());
             const std::span<const std::uint8_t> bytes(data, payload.text.size());
             if (!validUtf8(bytes)) {
                 return FrameError::InvalidUtf8;
@@ -133,12 +126,11 @@ PayloadResult encodePayload(const Message& message)
     }, message);
 }
 
-}
+} // namespace
 
-EncodeResult encodeFrame(const Message& message)
-{
+EncodeResult encodeFrame(const Message &message) {
     auto payloadResult = encodePayload(message);
-    if (const auto* error = std::get_if<FrameError>(&payloadResult)) {
+    if (const auto *error = std::get_if<FrameError>(&payloadResult)) {
         return *error;
     }
 
@@ -154,8 +146,7 @@ EncodeResult encodeFrame(const Message& message)
     return bytes;
 }
 
-DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
-{
+DecodeResult decodeFrame(std::span<const std::uint8_t> bytes) {
     if (bytes.size() < HeaderSize) {
         return FrameError::NeedMoreData;
     }
@@ -166,7 +157,7 @@ DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
         return FrameError::UnsupportedVersion;
     }
 
-    const std::uint8_t type = bytes[5];
+    const std::uint8_t type   = bytes[5];
     const std::uint16_t flags = readU16(bytes, 6);
     if (flags != 0) {
         return FrameError::NonZeroFlags;
@@ -200,7 +191,7 @@ DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
         }
         std::string text;
         if (!payload.empty()) {
-            const auto* data = reinterpret_cast<const char*>(payload.data());
+            const auto *data = reinterpret_cast<const char *>(payload.data());
             text.assign(data, payload.size());
         }
         return DecodedFrame{ClipboardTextUtf8{std::move(text)}, frameSize};
@@ -212,4 +203,4 @@ DecodeResult decodeFrame(std::span<const std::uint8_t> bytes)
     return DecodedFrame{ClipboardImagePng{Bytes(payload.begin(), payload.end())}, frameSize};
 }
 
-}
+} // namespace vqt::wire

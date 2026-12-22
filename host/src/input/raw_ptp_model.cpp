@@ -6,9 +6,9 @@
 namespace vqt::ptp {
 namespace {
 
-constexpr float DefaultPadWidthMm = 100.0F;
+constexpr float DefaultPadWidthMm  = 100.0F;
 constexpr float DefaultPadHeightMm = 65.0F;
-constexpr float MarginMm = 6.0F;
+constexpr float MarginMm           = 6.0F;
 
 } // namespace
 
@@ -22,60 +22,53 @@ RawPtpModel::RawPtpModel(RawPadGeometry geometry) : geometry_(geometry) {
 
     const float usableW = std::max(1.0F, geometry_.ptpWidthMm - 2.0F * MarginMm);
     const float usableH = std::max(1.0F, geometry_.ptpHeightMm - 2.0F * MarginMm);
-    const float fit = std::min({1.0F, usableW / padWidthMm, usableH / padHeightMm});
+    const float fit     = std::min({1.0F, usableW / padWidthMm, usableH / padHeightMm});
 
     const float mappedW = padWidthMm * fit;
     const float mappedH = padHeightMm * fit;
-    scaleX_ = mappedW / spanX;
-    scaleY_ = mappedH / spanY;
-    originXMm_ = (geometry_.ptpWidthMm - mappedW) * 0.5F;
-    originYMm_ = (geometry_.ptpHeightMm - mappedH) * 0.5F;
+    scaleX_             = mappedW / spanX;
+    scaleY_             = mappedH / spanY;
+    originXMm_          = (geometry_.ptpWidthMm - mappedW) * 0.5F;
+    originYMm_          = (geometry_.ptpHeightMm - mappedH) * 0.5F;
 }
 
 RawPtpModel::MappedContact RawPtpModel::mapPoint(int rawX, int rawY) const noexcept {
     const float dx = static_cast<float>(rawX - geometry_.minX) * scaleX_;
     const float dy = static_cast<float>(rawY - geometry_.minY) * scaleY_;
-    float xMm = originXMm_ + dx;
-    float yMm = originYMm_ + dy;
+    float xMm      = originXMm_ + dx;
+    float yMm      = originYMm_ + dy;
     if (geometry_.invertScroll) {
         yMm = geometry_.ptpHeightMm - yMm;
     }
     xMm = std::clamp(xMm, MarginMm, geometry_.ptpWidthMm - MarginMm);
     yMm = std::clamp(yMm, MarginMm, geometry_.ptpHeightMm - MarginMm);
 
-    const long lx = std::lround(
-        static_cast<double>(xMm) * static_cast<double>(geometry_.ptpMaxX) /
-        static_cast<double>(geometry_.ptpWidthMm));
-    const long ly = std::lround(
-        static_cast<double>(yMm) * static_cast<double>(geometry_.ptpMaxY) /
-        static_cast<double>(geometry_.ptpHeightMm));
+    const long lx = std::lround(static_cast<double>(xMm) * static_cast<double>(geometry_.ptpMaxX) /
+                                static_cast<double>(geometry_.ptpWidthMm));
+    const long ly = std::lround(static_cast<double>(yMm) * static_cast<double>(geometry_.ptpMaxY) /
+                                static_cast<double>(geometry_.ptpHeightMm));
     return MappedContact{
         .xMm = xMm,
         .yMm = yMm,
-        .x = static_cast<std::uint16_t>(
-            std::clamp(lx, 0L, static_cast<long>(geometry_.ptpMaxX))),
-        .y = static_cast<std::uint16_t>(
-            std::clamp(ly, 0L, static_cast<long>(geometry_.ptpMaxY))),
+        .x   = static_cast<std::uint16_t>(std::clamp(lx, 0L, static_cast<long>(geometry_.ptpMaxX))),
+        .y   = static_cast<std::uint16_t>(std::clamp(ly, 0L, static_cast<long>(geometry_.ptpMaxY))),
     };
 }
 
-Frame RawPtpModel::buildFrame(
-    const ActiveGesture &gesture,
-    bool confidence,
-    bool tipSwitch,
-    std::uint64_t timestampNs) {
+Frame RawPtpModel::buildFrame(const ActiveGesture &gesture, bool confidence, bool tipSwitch,
+                              std::uint64_t timestampNs) {
     Frame frame{};
-    frame.contactCount = 2;
-    frame.buttons = 0;
-    frame.frameFlags = FlagHostScanTimeValid;
+    frame.contactCount  = 2;
+    frame.buttons       = 0;
+    frame.frameFlags    = FlagHostScanTimeValid;
     frame.scanTime100us = sequence_.scanTime(timestampNs);
     for (std::size_t i = 0; i < 2; ++i) {
         frame.contacts[i] = Contact{
             .confidence = confidence,
-            .tipSwitch = tipSwitch,
-            .id = gesture.contactIds[i],
-            .x = gesture.contacts[i].x,
-            .y = gesture.contacts[i].y,
+            .tipSwitch  = tipSwitch,
+            .id         = gesture.contactIds[i],
+            .x          = gesture.contacts[i].x,
+            .y          = gesture.contacts[i].y,
         };
     }
     return frame;
@@ -104,10 +97,8 @@ void RawPtpModel::appendFinish(std::vector<Frame> &out, std::uint64_t timestampN
     active_.reset();
 }
 
-std::vector<Frame> RawPtpModel::onSync(
-    const RawSlotSnapshot &slots,
-    bool targetActive,
-    std::uint64_t timestampNs) {
+std::vector<Frame> RawPtpModel::onSync(const RawSlotSnapshot &slots, bool targetActive,
+                                       std::uint64_t timestampNs) {
     std::vector<Frame> out;
 
     std::array<const RawSlot *, MaxContacts> down{};
@@ -144,14 +135,12 @@ std::vector<Frame> RawPtpModel::onSync(
         }
         if (s0->trackingId == active_->trackingIds[0] &&
             s1->trackingId == active_->trackingIds[1]) {
-            const auto next0 = mapPoint(s0->x, s0->y);
-            const auto next1 = mapPoint(s1->x, s1->y);
-            const float move0 = std::hypot(
-                next0.xMm - active_->contacts[0].xMm,
-                next0.yMm - active_->contacts[0].yMm);
-            const float move1 = std::hypot(
-                next1.xMm - active_->contacts[1].xMm,
-                next1.yMm - active_->contacts[1].yMm);
+            const auto next0  = mapPoint(s0->x, s0->y);
+            const auto next1  = mapPoint(s1->x, s1->y);
+            const float move0 = std::hypot(next0.xMm - active_->contacts[0].xMm,
+                                           next0.yMm - active_->contacts[0].yMm);
+            const float move1 = std::hypot(next1.xMm - active_->contacts[1].xMm,
+                                           next1.yMm - active_->contacts[1].yMm);
             active_->totalTravelMm += std::max(move0, move1);
             active_->contacts[0] = next0;
             active_->contacts[1] = next1;
@@ -162,10 +151,10 @@ std::vector<Frame> RawPtpModel::onSync(
     }
 
     const auto [id0, id1] = sequence_.allocatePair();
-    active_ = ActiveGesture{
-        .trackingIds = {s0->trackingId, s1->trackingId},
-        .contactIds = {id0, id1},
-        .contacts = {mapPoint(s0->x, s0->y), mapPoint(s1->x, s1->y)},
+    active_               = ActiveGesture{
+        .trackingIds   = {s0->trackingId, s1->trackingId},
+        .contactIds    = {id0, id1},
+        .contacts      = {mapPoint(s0->x, s0->y), mapPoint(s1->x, s1->y)},
         .totalTravelMm = 0.0F,
     };
     out.push_back(buildFrame(*active_, true, true, timestampNs));

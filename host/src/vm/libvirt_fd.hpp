@@ -7,8 +7,7 @@
 
 namespace vqt {
 
-UniqueFd openLibvirtGraphicsFd(const std::string &uri,
-                               const std::string &domainName,
+UniqueFd openLibvirtGraphicsFd(const std::string &uri, const std::string &domainName,
                                std::stop_token stop = {});
 
 } // namespace vqt

@@ -13,13 +13,11 @@ namespace {
 using vqt::PressedKeySet;
 using vqt::QNumber;
 
-void expect(std::uint32_t evdev, QNumber qnumber)
-{
+void expect(std::uint32_t evdev, QNumber qnumber) {
     CHECK(vqt::qnumberFromEvdev(evdev) == qnumber);
 }
 
-void testAsciiKeys()
-{
+void testAsciiKeys() {
     expect(KEY_A, QNumber::A);
     expect(KEY_B, QNumber::B);
     expect(KEY_C, QNumber::C);
@@ -60,8 +58,7 @@ void testAsciiKeys()
     CHECK(static_cast<std::uint32_t>(QNumber::A) == 0x1e);
 }
 
-void testPunctuationAndEditingKeys()
-{
+void testPunctuationAndEditingKeys() {
     expect(KEY_MINUS, QNumber::Minus);
     expect(KEY_EQUAL, QNumber::Equal);
     expect(KEY_LEFTBRACE, QNumber::BracketLeft);
@@ -83,8 +80,7 @@ void testPunctuationAndEditingKeys()
     expect(KEY_SYSRQ, QNumber::PrintScreen);
 }
 
-void testModifiersNavigationAndFunctionKeys()
-{
+void testModifiersNavigationAndFunctionKeys() {
     expect(KEY_LEFTSHIFT, QNumber::ShiftLeft);
     expect(KEY_RIGHTSHIFT, QNumber::ShiftRight);
     expect(KEY_LEFTCTRL, QNumber::CtrlLeft);
@@ -121,8 +117,7 @@ void testModifiersNavigationAndFunctionKeys()
     CHECK(!vqt::qnumberFromEvdev(KEY_RESERVED));
 }
 
-void testPressedKeyAutoRepeatAndRelease()
-{
+void testPressedKeyAutoRepeatAndRelease() {
     PressedKeySet pressed;
     CHECK(pressed.press(KEY_BACKSPACE) == QNumber::Backspace);
     CHECK(pressed.press(KEY_BACKSPACE) == QNumber::Backspace);
@@ -131,8 +126,7 @@ void testPressedKeyAutoRepeatAndRelease()
     CHECK(pressed.empty());
 }
 
-void testFocusOutReleasesEachHeldKeyOnce()
-{
+void testFocusOutReleasesEachHeldKeyOnce() {
     PressedKeySet pressed;
     CHECK(pressed.press(KEY_LEFTCTRL) == QNumber::CtrlLeft);
     CHECK(pressed.press(KEY_B) == QNumber::B);
@@ -145,8 +139,7 @@ void testFocusOutReleasesEachHeldKeyOnce()
     CHECK(pressed.releaseAll().empty());
 }
 
-void run()
-{
+void run() {
     testAsciiKeys();
     testPunctuationAndEditingKeys();
     testModifiersNavigationAndFunctionKeys();
@@ -154,14 +147,13 @@ void run()
     testFocusOutReleasesEachHeldKeyOnce();
 }
 
-}
+} // namespace
 
-int main()
-{
+int main() {
     try {
         run();
         return EXIT_SUCCESS;
-    } catch (const std::exception& error) {
+    } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;
     }

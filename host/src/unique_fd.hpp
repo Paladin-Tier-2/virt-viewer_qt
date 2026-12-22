@@ -7,39 +7,41 @@
 namespace vqt {
 
 class UniqueFd {
-public:
-  explicit UniqueFd(int fd = -1) noexcept : fd_(fd) {}
-  ~UniqueFd() { reset(); }
+  public:
+    explicit UniqueFd(int fd = -1) noexcept : fd_(fd) {}
 
-  UniqueFd(const UniqueFd &) = delete;
-  UniqueFd &operator=(const UniqueFd &) = delete;
+    ~UniqueFd() { reset(); }
 
-  UniqueFd(UniqueFd &&other) noexcept : fd_(other.release()) {}
+    UniqueFd(const UniqueFd &)            = delete;
+    UniqueFd &operator=(const UniqueFd &) = delete;
 
-  UniqueFd &operator=(UniqueFd &&other) noexcept {
-    if (this != &other) {
-      reset(other.release());
+    UniqueFd(UniqueFd &&other) noexcept : fd_(other.release()) {}
+
+    UniqueFd &operator=(UniqueFd &&other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+        }
+        return *this;
     }
-    return *this;
-  }
 
-  int get() const noexcept { return fd_; }
-  explicit operator bool() const noexcept { return fd_ >= 0; }
+    int get() const noexcept { return fd_; }
 
-  int release() noexcept { return std::exchange(fd_, -1); }
+    explicit operator bool() const noexcept { return fd_ >= 0; }
 
-  void reset(int fd = -1) noexcept {
-    if (fd_ == fd) {
-      return;
+    int release() noexcept { return std::exchange(fd_, -1); }
+
+    void reset(int fd = -1) noexcept {
+        if (fd_ == fd) {
+            return;
+        }
+        const int oldFd = std::exchange(fd_, fd);
+        if (oldFd >= 0) {
+            ::close(oldFd);
+        }
     }
-    const int oldFd = std::exchange(fd_, fd);
-    if (oldFd >= 0) {
-      ::close(oldFd);
-    }
-  }
 
-private:
-  int fd_;
+  private:
+    int fd_;
 };
 
-}
+} // namespace vqt

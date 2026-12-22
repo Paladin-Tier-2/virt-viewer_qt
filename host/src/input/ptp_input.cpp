@@ -3,15 +3,15 @@
 
 #include <QByteArray>
 #include <QDebug>
-#include <QtGlobal>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QHostAddress>
 #include <QInputDevice>
 #include <QNativeGestureEvent>
-#include <QStandardPaths>
 #include <QSettings>
-#include <QFileInfo>
-#include <QElapsedTimer>
-#include <QHostAddress>
+#include <QStandardPaths>
 #include <QWheelEvent>
+#include <QtGlobal>
 
 #include <chrono>
 #include <cmath>
@@ -19,26 +19,26 @@
 
 namespace vqt {
 namespace {
-constexpr qint64 MaxQueuedBytes = 64 * ptp::FrameSize;
-constexpr int ConnectionTimeoutMs = 1500;
+constexpr qint64 MaxQueuedBytes          = 64 * ptp::FrameSize;
+constexpr int ConnectionTimeoutMs        = 1500;
 constexpr int GeometryHandshakeTimeoutMs = 2000;
-constexpr int GeometryHandshakeBytes = 12;
-constexpr int GeometryHeaderBytes = 6;
-constexpr unsigned MinPadDimensionMm = 120;
-constexpr unsigned MaxPadDimensionMm = 1600;
-constexpr unsigned MinPadResolution = 1;
-constexpr unsigned MaxPadResolution = 100;
-constexpr unsigned MaxLogicalCoordinate = 32767;
-constexpr int DefaultPtpPort = 47293;
-constexpr int MinPtpPort = 1024;
-constexpr int MaxPtpPort = 65535;
-constexpr float MinPanGain = 0.02F;
-constexpr float MaxPanGain = 0.5F;
-constexpr double AngleUnitsPerPixel = 8.0;
+constexpr int GeometryHandshakeBytes     = 12;
+constexpr int GeometryHeaderBytes        = 6;
+constexpr unsigned MinPadDimensionMm     = 120;
+constexpr unsigned MaxPadDimensionMm     = 1600;
+constexpr unsigned MinPadResolution      = 1;
+constexpr unsigned MaxPadResolution      = 100;
+constexpr unsigned MaxLogicalCoordinate  = 32767;
+constexpr int DefaultPtpPort             = 47293;
+constexpr int MinPtpPort                 = 1024;
+constexpr int MaxPtpPort                 = 65535;
+constexpr float MinPanGain               = 0.02F;
+constexpr float MaxPanGain               = 0.5F;
+constexpr double AngleUnitsPerPixel      = 8.0;
 
 // Timers for the legacy Qt gesture fallback, not the raw evdev path.
-constexpr int LegacyKeepaliveMs = 100;
-constexpr int LegacyNoPhaseEndMs = 160;
+constexpr int LegacyKeepaliveMs         = 100;
+constexpr int LegacyNoPhaseEndMs        = 160;
 constexpr int LegacyInactivityTimeoutMs = 750;
 
 // Keep QEMU's 400 ms usb-ptp watchdog alive during motionless raw-evdev holds.
@@ -47,16 +47,16 @@ constexpr int RawKeepaliveMs = 150;
 ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
     ptp::ModelConfig config{};
     const auto value = qEnvironmentVariableIsSet("VQT_PTP_PAN_GAIN")
-        ? QString::fromUtf8(qgetenv("VQT_PTP_PAN_GAIN"))
-        : settings.value(QStringLiteral("pan/gain"), 0.16).toString();
-    bool ok = false;
+                           ? QString::fromUtf8(qgetenv("VQT_PTP_PAN_GAIN"))
+                           : settings.value(QStringLiteral("pan/gain"), 0.16).toString();
+    bool ok          = false;
     const float gain = value.toFloat(&ok);
     if (!ok || !std::isfinite(gain) || gain < MinPanGain || gain > MaxPanGain) {
         throw std::runtime_error("PTP pan gain must be a number in [0.02, 0.5] mm/px");
     }
     config.panGainMmPerPx = gain;
-    const auto inverted = settings.value(QStringLiteral("pan/invert_scroll"), false)
-                              .toString().toLower();
+    const auto inverted =
+        settings.value(QStringLiteral("pan/invert_scroll"), false).toString().toLower();
     if (inverted != QStringLiteral("true") && inverted != QStringLiteral("false")) {
         throw std::runtime_error("PTP invert_scroll must be true or false");
     }
@@ -66,7 +66,7 @@ ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
 
 unsigned readU16(const QByteArray &data, int offset) {
     return static_cast<unsigned char>(data[offset]) |
-           (static_cast<unsigned char>(data[offset+1]) << 8);
+           (static_cast<unsigned char>(data[offset + 1]) << 8);
 }
 
 void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
@@ -87,47 +87,45 @@ void readNativeGeometry(QIODevice &transport, ptp::ModelConfig &config) {
         throw std::runtime_error("Invalid native QEMU PTP configuration handshake");
     }
     const unsigned w = readU16(hello, 6), h = readU16(hello, 8), r = readU16(hello, 10);
-    if (w < MinPadDimensionMm || w > MaxPadDimensionMm ||
-        h < MinPadDimensionMm || h > MaxPadDimensionMm ||
-        r < MinPadResolution || r > MaxPadResolution ||
-        w*r > MaxLogicalCoordinate || h*r > MaxLogicalCoordinate) {
+    if (w < MinPadDimensionMm || w > MaxPadDimensionMm || h < MinPadDimensionMm ||
+        h > MaxPadDimensionMm || r < MinPadResolution || r > MaxPadResolution ||
+        w * r > MaxLogicalCoordinate || h * r > MaxLogicalCoordinate) {
         throw std::runtime_error("Invalid native QEMU PTP geometry");
     }
-    config.widthMm = static_cast<float>(w);
+    config.widthMm  = static_cast<float>(w);
     config.heightMm = static_cast<float>(h);
-    config.maxX = static_cast<std::uint16_t>(w*r);
-    config.maxY = static_cast<std::uint16_t>(h*r);
+    config.maxX     = static_cast<std::uint16_t>(w * r);
+    config.maxY     = static_cast<std::uint16_t>(h * r);
 }
-}
+} // namespace
 
-PtpInput::PtpInput(bool invertScroll, bool logGestures,
-                   const QString &configPath)
+PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPath)
     : logGestures_(logGestures) {
     const auto path = configPath.isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
-              + QStringLiteral("/virt-viewer-qt/touchpad.ini")
-        : configPath;
+                          ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+                                QStringLiteral("/virt-viewer-qt/touchpad.ini")
+                          : configPath;
     if (!configPath.isEmpty() && !QFileInfo::exists(path)) {
         throw std::runtime_error("PTP config file not found: " + path.toStdString());
     }
     const QSettings settings(path, QSettings::IniFormat);
-    auto config = modelConfig(invertScroll, settings);
-    const auto nativePath = settings.value(QStringLiteral("native/socket")).toString();
-    tcp_ = nativePath.isEmpty();
+    auto config             = modelConfig(invertScroll, settings);
+    const auto nativePath   = settings.value(QStringLiteral("native/socket")).toString();
+    tcp_                    = nativePath.isEmpty();
     const auto disconnected = [this] {
         reset();
         qWarning() << "PTP transport disconnected; restart the viewer to reconnect";
     };
     if (tcp_) {
-        bool ok = false;
+        bool ok        = false;
         const int port = settings.value(QStringLiteral("native/port"), DefaultPtpPort).toInt(&ok);
         if (!ok || port < MinPtpPort || port > MaxPtpPort) {
             throw std::runtime_error("Invalid native PTP port");
         }
         nativeSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
         if (!nativeSocket_.waitForConnected(ConnectionTimeoutMs)) {
-            throw std::runtime_error("Native QEMU PTP connection failed: "
-                                     + nativeSocket_.errorString().toStdString());
+            throw std::runtime_error("Native QEMU PTP connection failed: " +
+                                     nativeSocket_.errorString().toStdString());
         }
         nativeSocket_.setSocketOption(QAbstractSocket::LowDelayOption, 1);
         transport_ = &nativeSocket_;
@@ -135,8 +133,8 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
     } else {
         socket_.connectToServer(nativePath);
         if (!socket_.waitForConnected(ConnectionTimeoutMs)) {
-            throw std::runtime_error("Native QEMU PTP socket failed: "
-                                     + socket_.errorString().toStdString());
+            throw std::runtime_error("Native QEMU PTP socket failed: " +
+                                     socket_.errorString().toStdString());
         }
         transport_ = &socket_;
         connect(&socket_, &QLocalSocket::disconnected, this, disconnected);
@@ -151,13 +149,12 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
         throw std::runtime_error("Unable to read PTP configuration");
     }
     model_ = ptp::PtpContactModel(config);
-    qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm
-            << "mm, logical maxima" << config.maxX << config.maxY;
+    qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm << "mm, logical maxima"
+            << config.maxX << config.maxY;
     keepalive_.setInterval(LegacyKeepaliveMs);
     keepalive_.setTimerType(Qt::PreciseTimer);
-    connect(&keepalive_, &QTimer::timeout, this, [this] {
-        sendFrames(model_.onKeepalive(nowNs()), FrameSource::Keepalive);
-    });
+    connect(&keepalive_, &QTimer::timeout, this,
+            [this] { sendFrames(model_.onKeepalive(nowNs()), FrameSource::Keepalive); });
     noPhaseEnd_.setSingleShot(true);
     noPhaseEnd_.setInterval(LegacyNoPhaseEndMs);
     connect(&noPhaseEnd_, &QTimer::timeout, this, [this] { finishPan(); });
@@ -173,8 +170,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures,
         }
     });
     initRawTouchpad(config);
-    qInfo() << "Native QEMU PTP connected; pan gain="
-            << model_.config().panGainMmPerPx << "mm/px";
+    qInfo() << "Native QEMU PTP connected; pan gain=" << model_.config().panGainMmPerPx << "mm/px";
 }
 
 void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
@@ -183,13 +179,13 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
         return;
     }
     ptp::RawPadGeometry target{};
-    target.ptpWidthMm = config.widthMm;
-    target.ptpHeightMm = config.heightMm;
-    target.ptpMaxX = config.maxX;
-    target.ptpMaxY = config.maxY;
+    target.ptpWidthMm    = config.widthMm;
+    target.ptpHeightMm   = config.heightMm;
+    target.ptpMaxX       = config.maxX;
+    target.ptpMaxY       = config.maxY;
     target.tapSuppressMm = config.panTapSuppressMm;
-    target.invertScroll = config.invertScroll;
-    rawTouchpad_ = EvdevTouchpad::open(target, evdevEnv, this);
+    target.invertScroll  = config.invertScroll;
+    rawTouchpad_         = EvdevTouchpad::open(target, evdevEnv, this);
     if (!rawTouchpad_) {
         if (!evdevEnv.isEmpty()) {
             qWarning() << "VQT_PTP_EVDEV device unavailable:" << evdevEnv;
@@ -198,9 +194,7 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
     }
     const auto &info = rawTouchpad_->info();
     rawModel_.emplace(info.geometry);
-    rawTouchpad_->setSyncHandler([this](const ptp::RawSlotSnapshot &slots) {
-        onRawSync(slots);
-    });
+    rawTouchpad_->setSyncHandler([this](const ptp::RawSlotSnapshot &slots) { onRawSync(slots); });
     rawTouchpad_->setErrorHandler([this] {
         qWarning() << "Raw evdev touchpad unavailable; falling back to Wayland scroll events";
         if (rawModel_) {
@@ -210,14 +204,16 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
         rawKeepalive_.stop();
         rawTouchpad_.release()->deleteLater();
     });
-    const double wMm = info.geometry.resX > 0
-        ? static_cast<double>(info.geometry.maxX - info.geometry.minX) / info.geometry.resX
-        : 0.0;
-    const double hMm = info.geometry.resY > 0
-        ? static_cast<double>(info.geometry.maxY - info.geometry.minY) / info.geometry.resY
-        : 0.0;
-    qInfo() << "Raw evdev PTP enabled:" << info.devicePath
-            << info.deviceName << "(" << wMm << "x" << hMm << "mm)";
+    const double wMm =
+        info.geometry.resX > 0
+            ? static_cast<double>(info.geometry.maxX - info.geometry.minX) / info.geometry.resX
+            : 0.0;
+    const double hMm =
+        info.geometry.resY > 0
+            ? static_cast<double>(info.geometry.maxY - info.geometry.minY) / info.geometry.resY
+            : 0.0;
+    qInfo() << "Raw evdev PTP enabled:" << info.devicePath << info.deviceName << "(" << wMm << "x"
+            << hMm << "mm)";
 }
 
 void PtpInput::onRawSync(const ptp::RawSlotSnapshot &slots) {
@@ -237,7 +233,8 @@ PtpInput::~PtpInput() {
 
 std::uint64_t PtpInput::nowNs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
 }
 
 void PtpInput::reset() {
@@ -259,54 +256,59 @@ void PtpInput::setRawTargetActive(bool active) {
     }
 }
 
-void PtpInput::sendFrames(const std::vector<ptp::Frame>& frames, FrameSource source) {
-    if (!transport_ ||
-        (tcp_ ? nativeSocket_.state() != QAbstractSocket::ConnectedState
-              : socket_.state() != QLocalSocket::ConnectedState)) {
+void PtpInput::sendFrames(const std::vector<ptp::Frame> &frames, FrameSource source) {
+    if (!transport_ || (tcp_ ? nativeSocket_.state() != QAbstractSocket::ConnectedState
+                             : socket_.state() != QLocalSocket::ConnectedState)) {
         reset();
         return;
     }
-    const char *srcName = source == FrameSource::Evdev ? "evdev"
-        : source == FrameSource::Keepalive ? "keepalive" : "wayland";
-    for (const auto& frame : frames) {
+    const char *srcName = source == FrameSource::Evdev       ? "evdev"
+                          : source == FrameSource::Keepalive ? "keepalive"
+                                                             : "wayland";
+    for (const auto &frame : frames) {
         if (logGestures_ && frame.contactCount == 2) {
-            const auto& a = frame.contacts[0];
-            const auto& b = frame.contacts[1];
-            const auto &cfg = model_.config();
-            const auto marginX = std::lround(cfg.marginMm * cfg.maxX / cfg.widthMm);
-            const auto marginY = std::lround(cfg.marginMm * cfg.maxY / cfg.heightMm);
-            const bool atHorizontalLimit =
-                a.x == marginX || b.x == cfg.maxX - marginX;
-            const bool atVerticalLimit =
-                a.y == marginY || a.y == cfg.maxY - marginY;
-            qInfo() << "[ptp] HID" << "src=" << srcName
-                    << "ids=" << int(a.id) << int(b.id)
-                    << "tip=" << a.tipSwitch << b.tipSwitch
-                    << "confidence=" << a.confidence << b.confidence
-                    << "xy=" << a.x << a.y << b.x << b.y
-                    << "x-limit=" << atHorizontalLimit
-                    << "y-limit=" << atVerticalLimit;
+            const auto &a                = frame.contacts[0];
+            const auto &b                = frame.contacts[1];
+            const auto &cfg              = model_.config();
+            const auto marginX           = std::lround(cfg.marginMm * cfg.maxX / cfg.widthMm);
+            const auto marginY           = std::lround(cfg.marginMm * cfg.maxY / cfg.heightMm);
+            const bool atHorizontalLimit = a.x == marginX || b.x == cfg.maxX - marginX;
+            const bool atVerticalLimit   = a.y == marginY || a.y == cfg.maxY - marginY;
+            qInfo() << "[ptp] HID" << "src=" << srcName << "ids=" << int(a.id) << int(b.id)
+                    << "tip=" << a.tipSwitch << b.tipSwitch << "confidence=" << a.confidence
+                    << b.confidence << "xy=" << a.x << a.y << b.x << b.y
+                    << "x-limit=" << atHorizontalLimit << "y-limit=" << atVerticalLimit;
         }
-        const auto encoded = ptp::encodeFrame(frame, model_.config().maxX,
-                                              model_.config().maxY);
-        const auto* bytes = std::get_if<ptp::WireBytes>(&encoded);
-        if (!bytes || transport_->bytesToWrite() + static_cast<qint64>(ptp::FrameSize) > MaxQueuedBytes ||
-            transport_->write(reinterpret_cast<const char*>(bytes->data()),
-                          static_cast<qint64>(bytes->size())) != static_cast<qint64>(bytes->size())) {
+        const auto encoded = ptp::encodeFrame(frame, model_.config().maxX, model_.config().maxY);
+        const auto *bytes  = std::get_if<ptp::WireBytes>(&encoded);
+        if (!bytes ||
+            transport_->bytesToWrite() + static_cast<qint64>(ptp::FrameSize) > MaxQueuedBytes ||
+            transport_->write(reinterpret_cast<const char *>(bytes->data()),
+                              static_cast<qint64>(bytes->size())) !=
+                static_cast<qint64>(bytes->size())) {
             qWarning() << "PTP transport rejected frame or exceeded queue limit";
-            if (tcp_) { nativeSocket_.abort(); } else { socket_.abort(); }
+            if (tcp_) {
+                nativeSocket_.abort();
+            } else {
+                socket_.abort();
+            }
             reset();
             return;
         }
         if (traceFrames()) {
             const auto &contact = frame.contacts[0];
-            const char *kind = source == FrameSource::Keepalive
-                ? "keepalive" : contact.tipSwitch ? "contact" : "lift";
+            const char *kind    = source == FrameSource::Keepalive ? "keepalive"
+                                  : contact.tipSwitch              ? "contact"
+                                                                   : "lift";
             traceFrame(0, kind, contact.x, contact.y);
         }
     }
     if (!frames.empty()) {
-        if (tcp_) { nativeSocket_.flush(); } else { socket_.flush(); }
+        if (tcp_) {
+            nativeSocket_.flush();
+        } else {
+            socket_.flush();
+        }
     }
     if (rawModel_) {
         if (rawModel_->active()) {
@@ -348,22 +350,22 @@ void PtpInput::cancel() {
 }
 
 bool PtpInput::wheel(QWheelEvent *event) {
-    const auto *device = event->device();
+    const auto *device    = event->device();
     const bool isTouchpad = device && device->type() == QInputDevice::DeviceType::TouchPad;
-    const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    const bool ctrl       = event->modifiers().testFlag(Qt::ControlModifier);
     if (hasRawTouchpad()) {
         if (!isTouchpad) {
             return false;
         }
         if (logGestures_) {
-            qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta()
-                    << event->phase() << "route= evdev-swallow";
+            qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta() << event->phase()
+                    << "route= evdev-swallow";
         }
         return true;
     }
     if (logGestures_) {
-        qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta()
-                << event->phase() << "inverted=" << event->inverted()
+        qInfo() << "[ptp] wheel" << event->pixelDelta() << event->angleDelta() << event->phase()
+                << "inverted=" << event->inverted()
                 << "device=" << (device ? device->name() : QStringLiteral("unknown"))
                 << "type=" << (device ? device->type() : QInputDevice::DeviceType::Unknown)
                 << "modifiers=" << event->modifiers()
@@ -385,10 +387,11 @@ bool PtpInput::wheel(QWheelEvent *event) {
     }
     const auto pixels = event->pixelDelta();
     // Wayland normally supplies pixel deltas; angle-only devices use a coarse fallback.
-    const auto delta = pixels.isNull() ? QPointF(event->angleDelta()) / AngleUnitsPerPixel : QPointF(pixels);
+    const auto delta =
+        pixels.isNull() ? QPointF(event->angleDelta()) / AngleUnitsPerPixel : QPointF(pixels);
     const bool end = event->phase() == Qt::ScrollEnd;
-    sendFrames(model_.onTouchpadScroll(static_cast<float>(delta.x()),
-                                      static_cast<float>(delta.y()), end, nowNs()),
+    sendFrames(model_.onTouchpadScroll(static_cast<float>(delta.x()), static_cast<float>(delta.y()),
+                                       end, nowNs()),
                FrameSource::Wayland);
     if (event->phase() == Qt::NoScrollPhase && model_.active()) {
         noPhaseEnd_.start();
@@ -407,8 +410,8 @@ bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
         return true;
     }
     if (logGestures_) {
-        qInfo() << "[ptp] native" << event->gestureType() << event->fingerCount()
-                << event->value() << event->delta();
+        qInfo() << "[ptp] native" << event->gestureType() << event->fingerCount() << event->value()
+                << event->delta();
     }
     if (event->fingerCount() > 0 && event->fingerCount() != 2) {
         cancel();
@@ -424,8 +427,8 @@ bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
         noPhaseEnd_.stop();
         const auto delta = event->delta();
         sendFrames(model_.onPinchUpdate(static_cast<float>(event->value()),
-                                       static_cast<float>(delta.x()),
-                                       static_cast<float>(delta.y()), now),
+                                        static_cast<float>(delta.x()),
+                                        static_cast<float>(delta.y()), now),
                    FrameSource::Wayland);
         break;
     }
@@ -443,4 +446,3 @@ bool PtpInput::nativeGesture(QNativeGestureEvent *event) {
 }
 
 } // namespace vqt
-

@@ -8,22 +8,18 @@
 
 namespace vqt {
 
-MainWindow::MainWindow(DisplayWidget* display, QWidget* parent)
-    : QMainWindow(parent)
-    , display_(display)
-{
+MainWindow::MainWindow(DisplayWidget *display, QWidget *parent)
+    : QMainWindow(parent), display_(display) {
     setCentralWidget(display_);
     resize(1280, 720);
     display_->setFullscreenToggleHandler([this] { toggleFullscreen(); });
 }
 
-void MainWindow::setCloseHandler(std::function<bool()> handler)
-{
+void MainWindow::setCloseHandler(std::function<bool()> handler) {
     closeHandler_ = std::move(handler);
 }
 
-void MainWindow::closeEvent(QCloseEvent* event)
-{
+void MainWindow::closeEvent(QCloseEvent *event) {
     if (closeHandler_ && !closeHandler_()) {
         event->ignore();
         return;
@@ -31,8 +27,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 }
 
-void MainWindow::toggleFullscreen()
-{
+void MainWindow::toggleFullscreen() {
     fullscreen_ = !fullscreen_;
     if (fullscreen_) {
         showFullScreen();
@@ -41,4 +36,4 @@ void MainWindow::toggleFullscreen()
     }
 }
 
-}
+} // namespace vqt

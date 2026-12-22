@@ -18,27 +18,19 @@ bool testBit(const unsigned char *bits, int bit) noexcept {
     return (bits[bit / 8] & (1U << (bit % 8))) != 0U;
 }
 
-bool probeTouchpad(
-    int fd,
-    const ptp::RawPadGeometry &ptpTarget,
-    ptp::RawPadGeometry &outGeom,
-    QString &outName,
-    int &outSlotCount) {
+bool probeTouchpad(int fd, const ptp::RawPadGeometry &ptpTarget, ptp::RawPadGeometry &outGeom,
+                   QString &outName, int &outSlotCount) {
     unsigned char evBits[(EV_MAX + 7) / 8]{};
     unsigned char absBits[(ABS_MAX + 7) / 8]{};
     unsigned char propBits[(INPUT_PROP_MAX + 7) / 8]{};
-    if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0 ||
-        !testBit(evBits, EV_ABS) ||
+    if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0 || !testBit(evBits, EV_ABS) ||
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0 ||
         ioctl(fd, EVIOCGPROP(sizeof(propBits)), propBits) < 0) {
         return false;
     }
-    if (!testBit(propBits, INPUT_PROP_POINTER) ||
-        testBit(propBits, INPUT_PROP_DIRECT) ||
-        !testBit(absBits, ABS_MT_SLOT) ||
-        !testBit(absBits, ABS_MT_TRACKING_ID) ||
-        !testBit(absBits, ABS_MT_POSITION_X) ||
-        !testBit(absBits, ABS_MT_POSITION_Y)) {
+    if (!testBit(propBits, INPUT_PROP_POINTER) || testBit(propBits, INPUT_PROP_DIRECT) ||
+        !testBit(absBits, ABS_MT_SLOT) || !testBit(absBits, ABS_MT_TRACKING_ID) ||
+        !testBit(absBits, ABS_MT_POSITION_X) || !testBit(absBits, ABS_MT_POSITION_Y)) {
         return false;
     }
 
@@ -50,8 +42,8 @@ bool probeTouchpad(
         ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &yInfo) < 0) {
         return false;
     }
-    if (xInfo.maximum <= xInfo.minimum || yInfo.maximum <= yInfo.minimum ||
-        slotInfo.minimum != 0 || slotInfo.maximum < 1) {
+    if (xInfo.maximum <= xInfo.minimum || yInfo.maximum <= yInfo.minimum || slotInfo.minimum != 0 ||
+        slotInfo.maximum < 1) {
         return false;
     }
 
@@ -59,11 +51,8 @@ bool probeTouchpad(
     if (ioctl(fd, EVIOCGNAME(sizeof(nameBuf) - 1), nameBuf) >= 0) {
         outName = QString::fromUtf8(nameBuf);
     }
-    outSlotCount = std::clamp(
-        slotInfo.maximum + 1,
-        2,
-        static_cast<int>(ptp::MaxContacts));
-    outGeom = ptpTarget;
+    outSlotCount = std::clamp(slotInfo.maximum + 1, 2, static_cast<int>(ptp::MaxContacts));
+    outGeom      = ptpTarget;
     outGeom.minX = xInfo.minimum;
     outGeom.maxX = xInfo.maximum;
     outGeom.resX = xInfo.resolution;
@@ -78,7 +67,8 @@ std::vector<int> readMtSlots(int fd, std::uint32_t code, int count) {
         std::uint32_t code;
         std::int32_t values[ptp::MaxContacts];
     } req{};
-    req.code = code;
+
+    req.code    = code;
     const int n = std::clamp(count, 0, static_cast<int>(ptp::MaxContacts));
     if (ioctl(fd, EVIOCGMTSLOTS(sizeof(std::uint32_t) + n * sizeof(std::int32_t)), &req) < 0) {
         return {};
@@ -88,19 +78,15 @@ std::vector<int> readMtSlots(int fd, std::uint32_t code, int count) {
 
 } // namespace
 
-std::unique_ptr<EvdevTouchpad> EvdevTouchpad::open(
-    const ptp::RawPadGeometry &ptpTarget,
-    const QString &explicitPath,
-    QObject *parent) {
+std::unique_ptr<EvdevTouchpad> EvdevTouchpad::open(const ptp::RawPadGeometry &ptpTarget,
+                                                   const QString &explicitPath, QObject *parent) {
     QStringList candidates;
     if (!explicitPath.isEmpty()) {
         candidates.push_back(explicitPath);
     } else {
         QDir dir(QStringLiteral("/dev/input"));
-        const auto entries = dir.entryList(
-            {QStringLiteral("event*")},
-            QDir::System | QDir::Readable,
-            QDir::Name);
+        const auto entries =
+            dir.entryList({QStringLiteral("event*")}, QDir::System | QDir::Readable, QDir::Name);
         for (const auto &entry : entries) {
             candidates.push_back(dir.filePath(entry));
         }
@@ -146,18 +132,17 @@ void EvdevTouchpad::resyncSlots() {
         currentSlot_ = 0;
     }
     const auto tids = readMtSlots(fd_.get(), ABS_MT_TRACKING_ID, slotCount_);
-    const auto xs = readMtSlots(fd_.get(), ABS_MT_POSITION_X, slotCount_);
-    const auto ys = readMtSlots(fd_.get(), ABS_MT_POSITION_Y, slotCount_);
-    if (static_cast<int>(tids.size()) == slotCount_ &&
-        static_cast<int>(xs.size()) == slotCount_ &&
+    const auto xs   = readMtSlots(fd_.get(), ABS_MT_POSITION_X, slotCount_);
+    const auto ys   = readMtSlots(fd_.get(), ABS_MT_POSITION_Y, slotCount_);
+    if (static_cast<int>(tids.size()) == slotCount_ && static_cast<int>(xs.size()) == slotCount_ &&
         static_cast<int>(ys.size()) == slotCount_) {
         for (int i = 0; i < slotCount_; ++i) {
             const auto idx = static_cast<std::size_t>(i);
-            slots_[idx] = ptp::RawSlot{
-                .active = tids[idx] >= 0,
+            slots_[idx]    = ptp::RawSlot{
+                .active     = tids[idx] >= 0,
                 .trackingId = tids[idx],
-                .x = xs[idx],
-                .y = ys[idx],
+                .x          = xs[idx],
+                .y          = ys[idx],
             };
         }
     }
@@ -218,7 +203,7 @@ void EvdevTouchpad::readEvents() {
                 auto &slot = slots_[static_cast<std::size_t>(currentSlot_)];
                 if (ev.code == ABS_MT_TRACKING_ID) {
                     slot.trackingId = ev.value;
-                    slot.active = ev.value >= 0;
+                    slot.active     = ev.value >= 0;
                 } else if (ev.code == ABS_MT_POSITION_X) {
                     slot.x = ev.value;
                 } else if (ev.code == ABS_MT_POSITION_Y) {

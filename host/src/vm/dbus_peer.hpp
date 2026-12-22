@@ -6,8 +6,7 @@ namespace vqt {
 
 [[noreturn]] void throwGError(const char *operation, GError *error);
 
-GDBusConnection *newQemuListenerPeerClient(GIOStream *stream,
-                                          GError **error,
-                                          GCancellable *cancel = nullptr);
+GDBusConnection *newQemuListenerPeerClient(GIOStream *stream, GError **error,
+                                           GCancellable *cancel = nullptr);
 
-}
+} // namespace vqt

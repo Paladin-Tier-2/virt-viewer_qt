@@ -9,7 +9,9 @@ using namespace vqt::ptp;
 
 namespace {
 
-constexpr std::uint64_t Ms(std::uint64_t ms) { return ms * 1'000'000ULL; }
+constexpr std::uint64_t Ms(std::uint64_t ms) {
+    return ms * 1'000'000ULL;
+}
 
 void testPanInvariantRadiusAndCleanLift() {
     PtpContactModel model;
@@ -57,9 +59,9 @@ void testSubThresholdPanSuppressesTap() {
 void testDiagonalClampAndReversal() {
     PtpContactModel model;
     const auto start = model.onTouchpadScroll(10.0F, 10.0F, false, Ms(10));
-    const auto id0 = start[0].contacts[0].id;
-    const auto id1 = start[0].contacts[1].id;
-    auto move = [&](float dx, float dy, std::uint64_t time) {
+    const auto id0   = start[0].contacts[0].id;
+    const auto id1   = start[0].contacts[1].id;
+    auto move        = [&](float dx, float dy, std::uint64_t time) {
         const auto frames = model.onTouchpadScroll(dx, dy, false, Ms(time));
         CHECK(frames.size() == 1);
         CHECK(frames[0].contacts[0].id == id0 && frames[0].contacts[1].id == id1);
@@ -118,7 +120,7 @@ void testPinchArmedAbortRotateImmunityAndScaling() {
 void testScanTimeWraparoundAndIdRotation() {
     PtpContactModel model;
     const std::uint64_t nearWrapNs = 65535ULL * 100'000ULL;
-    const auto frames = model.onTouchpadScroll(20.0F, 0.0F, false, nearWrapNs);
+    const auto frames              = model.onTouchpadScroll(20.0F, 0.0F, false, nearWrapNs);
     CHECK(frames[0].scanTime100us == 65535U);
     CHECK(frames[1].scanTime100us == 0U);
 
@@ -130,8 +132,8 @@ void testScanTimeWraparoundAndIdRotation() {
 
     std::uint8_t prevId0 = frames[0].contacts[0].id;
     for (int g = 0; g < 9; ++g) {
-        const auto s = model.onTouchpadScroll(
-            25.0F, 0.0F, false, Ms(1000 + static_cast<std::uint64_t>(g) * 50));
+        const auto s = model.onTouchpadScroll(25.0F, 0.0F, false,
+                                              Ms(1000 + static_cast<std::uint64_t>(g) * 50));
         CHECK(s[0].contacts[0].id != prevId0);
         prevId0 = s[0].contacts[0].id;
         model.onTouchpadScroll(0.0F, 0.0F, true, Ms(1020 + static_cast<std::uint64_t>(g) * 50));
@@ -161,7 +163,7 @@ void testWidePadHorizontalReversal() {
     CHECK(start[1].contacts[0].x - start[0].contacts[0].x == 2323);
     const auto id0 = start[0].contacts[0].id;
     const auto id1 = start[0].contacts[1].id;
-    auto move = [&](float dx, std::uint64_t time) {
+    auto move      = [&](float dx, std::uint64_t time) {
         const auto frames = model.onTouchpadScroll(dx, 0.0F, false, Ms(time));
         CHECK(frames.size() == 1);
         CHECK(frames[0].contacts[0].id == id0 && frames[0].contacts[1].id == id1);
@@ -185,13 +187,13 @@ void testWidePadHorizontalReversal() {
 void testNonFiniteInputCancelsActiveGesture() {
     PtpContactModel model;
     model.onTouchpadScroll(25.0F, 0.0F, false, Ms(10));
-    const auto cancelled = model.onTouchpadScroll(
-        std::numeric_limits<float>::quiet_NaN(), 0.0F, false, Ms(20));
+    const auto cancelled =
+        model.onTouchpadScroll(std::numeric_limits<float>::quiet_NaN(), 0.0F, false, Ms(20));
     CHECK(cancelled.size() == 2 && !model.active());
 
     model.onPinchUpdate(0.2F, 0.0F, 0.0F, Ms(30));
-    const auto pCancel = model.onPinchUpdate(
-        std::numeric_limits<float>::infinity(), 0.0F, 0.0F, Ms(40));
+    const auto pCancel =
+        model.onPinchUpdate(std::numeric_limits<float>::infinity(), 0.0F, 0.0F, Ms(40));
     CHECK(pCancel.size() == 2 && !model.active());
 }
 

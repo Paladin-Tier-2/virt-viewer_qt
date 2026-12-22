@@ -6,9 +6,9 @@
 
 #include <QLocalSocket>
 #include <QObject>
-#include <QTimer>
-#include <QTcpSocket>
 #include <QString>
+#include <QTcpSocket>
+#include <QTimer>
 
 #include <memory>
 #include <optional>
@@ -20,24 +20,29 @@ namespace vqt {
 
 // Routes touchpad input to the native QEMU Precision Touchpad device.
 class PtpInput final : public QObject {
-public:
-    explicit PtpInput(bool invertScroll, bool logGestures,
-                      const QString &configPath = {});
+  public:
+    explicit PtpInput(bool invertScroll, bool logGestures, const QString &configPath = {});
     ~PtpInput() override;
+
     bool hasRawTouchpad() const noexcept { return rawModel_.has_value(); }
+
     void setRawTargetActive(bool active);
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
     void cancel();
 
-private:
+  private:
     friend struct PtpInputTestAccess;
-    enum class FrameSource { Wayland, Evdev, Keepalive };
+    enum class FrameSource {
+        Wayland,
+        Evdev,
+        Keepalive
+    };
 
     static std::uint64_t nowNs();
     void initRawTouchpad(const ptp::ModelConfig &config);
     void onRawSync(const ptp::RawSlotSnapshot &slots);
-    void sendFrames(const std::vector<ptp::Frame>& frames, FrameSource source);
+    void sendFrames(const std::vector<ptp::Frame> &frames, FrameSource source);
     void reset();
     void finishPan();
     void noteInput();
@@ -50,7 +55,7 @@ private:
     QLocalSocket socket_{this};
     QTcpSocket nativeSocket_{this};
     QIODevice *transport_ = nullptr;
-    bool tcp_ = false;
+    bool tcp_             = false;
     QTimer keepalive_{this};
     QTimer rawKeepalive_{this};
     QTimer noPhaseEnd_{this};
@@ -59,4 +64,3 @@ private:
 };
 
 } // namespace vqt
-

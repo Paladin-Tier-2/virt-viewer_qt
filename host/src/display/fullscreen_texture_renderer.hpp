@@ -11,17 +11,17 @@
 namespace vqt {
 
 class FullscreenTextureRenderer final {
-public:
-  bool initialize(QOpenGLContext *context, QString *error);
-  bool isReady() const noexcept;
-  bool render(unsigned int texture, bool y0Top);
-  void release() noexcept;
+  public:
+    bool initialize(QOpenGLContext *context, QString *error);
+    bool isReady() const noexcept;
+    bool render(unsigned int texture, bool y0Top);
+    void release() noexcept;
 
-private:
-  QOpenGLFunctions *gl_ = nullptr;
-  std::unique_ptr<QOpenGLShaderProgram> program_;
-  QOpenGLVertexArrayObject vertexArrayObject_;
-  bool ready_ = false;
+  private:
+    QOpenGLFunctions *gl_ = nullptr;
+    std::unique_ptr<QOpenGLShaderProgram> program_;
+    QOpenGLVertexArrayObject vertexArrayObject_;
+    bool ready_ = false;
 };
 
 } // namespace vqt

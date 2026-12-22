@@ -7,8 +7,7 @@
 
 namespace vqt::scanout {
 
-std::optional<std::uint8_t> drmBytesPerPixel(std::uint32_t fourcc) noexcept
-{
+std::optional<std::uint8_t> drmBytesPerPixel(std::uint32_t fourcc) noexcept {
     switch (fourcc) {
     case DRM_FORMAT_RGB332:
     case DRM_FORMAT_BGR233:
@@ -68,63 +67,50 @@ std::optional<std::uint8_t> drmBytesPerPixel(std::uint32_t fourcc) noexcept
     }
 }
 
-std::optional<std::uint8_t>
-softwareBytesPerPixel(std::uint32_t pixmanFormat) noexcept
-{
+std::optional<std::uint8_t> softwareBytesPerPixel(std::uint32_t pixmanFormat) noexcept {
     if (pixmanFormat == PIXMAN_a8r8g8b8 || pixmanFormat == PIXMAN_x8r8g8b8) {
         return 4;
     }
     return std::nullopt;
 }
 
-std::optional<std::uint64_t> packedBufferSize(std::uint32_t width,
-                                             std::uint32_t height,
-                                             std::uint32_t stride,
-                                             std::uint8_t bytesPerPixel,
-                                             std::uint64_t maxBytes) noexcept
-{
-    if (width == 0 || height == 0 || width > MaxDimension
-        || height > MaxDimension || bytesPerPixel == 0
-        || stride > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+std::optional<std::uint64_t> packedBufferSize(std::uint32_t width, std::uint32_t height,
+                                              std::uint32_t stride, std::uint8_t bytesPerPixel,
+                                              std::uint64_t maxBytes) noexcept {
+    if (width == 0 || height == 0 || width > MaxDimension || height > MaxDimension ||
+        bytesPerPixel == 0 ||
+        stride > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
         return std::nullopt;
     }
 
-    const std::uint64_t rowBytes =
-        static_cast<std::uint64_t>(width) * bytesPerPixel;
+    const std::uint64_t rowBytes = static_cast<std::uint64_t>(width) * bytesPerPixel;
     if (stride < rowBytes) {
         return std::nullopt;
     }
 
-    const std::uint64_t required =
-        static_cast<std::uint64_t>(stride) * height;
+    const std::uint64_t required = static_cast<std::uint64_t>(stride) * height;
     if (required > maxBytes) {
         return std::nullopt;
     }
     return required;
 }
 
-bool packedBufferFits(std::uint32_t width, std::uint32_t height,
-                      std::uint32_t stride, std::uint8_t bytesPerPixel,
-                      std::uint64_t maxBytes,
-                      std::size_t actualBytes) noexcept
-{
-    const auto required =
-        packedBufferSize(width, height, stride, bytesPerPixel, maxBytes);
+bool packedBufferFits(std::uint32_t width, std::uint32_t height, std::uint32_t stride,
+                      std::uint8_t bytesPerPixel, std::uint64_t maxBytes,
+                      std::size_t actualBytes) noexcept {
+    const auto required = packedBufferSize(width, height, stride, bytesPerPixel, maxBytes);
     return required && *required <= actualBytes;
 }
 
-bool updateRegionFits(std::int32_t x, std::int32_t y, std::int32_t width,
-                      std::int32_t height, std::uint32_t boundsWidth,
-                      std::uint32_t boundsHeight) noexcept
-{
-    if (x < 0 || y < 0 || width <= 0 || height <= 0
-        || boundsWidth == 0 || boundsHeight == 0) {
+bool updateRegionFits(std::int32_t x, std::int32_t y, std::int32_t width, std::int32_t height,
+                      std::uint32_t boundsWidth, std::uint32_t boundsHeight) noexcept {
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || boundsWidth == 0 || boundsHeight == 0) {
         return false;
     }
 
-    const std::int64_t right = static_cast<std::int64_t>(x) + width;
+    const std::int64_t right  = static_cast<std::int64_t>(x) + width;
     const std::int64_t bottom = static_cast<std::int64_t>(y) + height;
     return right <= boundsWidth && bottom <= boundsHeight;
 }
 
-}
+} // namespace vqt::scanout

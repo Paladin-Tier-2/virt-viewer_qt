@@ -119,11 +119,10 @@ constexpr std::array mappings{
     KeyMapping{KEY_MENU, QNumber::Menu},
 };
 
-}
+} // namespace
 
-std::optional<QNumber> qnumberFromEvdev(std::uint32_t evdevCode) noexcept
-{
-    for (const auto& mapping : mappings) {
+std::optional<QNumber> qnumberFromEvdev(std::uint32_t evdevCode) noexcept {
+    for (const auto &mapping : mappings) {
         if (mapping.evdevCode == evdevCode) {
             return mapping.qnumber;
         }
@@ -131,8 +130,7 @@ std::optional<QNumber> qnumberFromEvdev(std::uint32_t evdevCode) noexcept
     return std::nullopt;
 }
 
-std::optional<QNumber> PressedKeySet::press(std::uint32_t evdevCode)
-{
+std::optional<QNumber> PressedKeySet::press(std::uint32_t evdevCode) {
     const auto qnumber = qnumberFromEvdev(evdevCode);
     if (qnumber) {
         pressed_.try_emplace(evdevCode, *qnumber);
@@ -140,8 +138,7 @@ std::optional<QNumber> PressedKeySet::press(std::uint32_t evdevCode)
     return qnumber;
 }
 
-std::optional<QNumber> PressedKeySet::release(std::uint32_t evdevCode)
-{
+std::optional<QNumber> PressedKeySet::release(std::uint32_t evdevCode) {
     const auto pressed = pressed_.find(evdevCode);
     if (pressed == pressed_.end()) {
         return std::nullopt;
@@ -152,11 +149,10 @@ std::optional<QNumber> PressedKeySet::release(std::uint32_t evdevCode)
     return qnumber;
 }
 
-std::vector<QNumber> PressedKeySet::releaseAll()
-{
+std::vector<QNumber> PressedKeySet::releaseAll() {
     std::vector<QNumber> released;
     released.reserve(pressed_.size());
-    for (const auto& [evdevCode, qnumber] : pressed_) {
+    for (const auto &[evdevCode, qnumber] : pressed_) {
         static_cast<void>(evdevCode);
         released.push_back(qnumber);
     }
@@ -164,9 +160,8 @@ std::vector<QNumber> PressedKeySet::releaseAll()
     return released;
 }
 
-bool PressedKeySet::empty() const noexcept
-{
+bool PressedKeySet::empty() const noexcept {
     return pressed_.empty();
 }
 
-}
+} // namespace vqt
