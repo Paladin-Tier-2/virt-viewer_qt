@@ -48,8 +48,10 @@ UniqueFd rendererSocket(const Renderer &config) {
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
         throw std::runtime_error("Creating Venus renderer socket failed");
     UniqueFd local(pair[0]), remote(pair[1]);
+
     const auto dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/venus";
     if (!QDir().mkpath(dir)) throw std::runtime_error("Creating Venus renderer cache failed");
+
     const auto home    = dir.toUtf8();
     const auto cache   = "XDG_CACHE_HOME=" + home;
     const auto base    = "HOME=" + home;
@@ -68,7 +70,9 @@ UniqueFd rendererSocket(const Renderer &config) {
                           "--socket-fd",
                           "3",
                           nullptr};
+
     if (access(argv[2], X_OK)) throw std::runtime_error("Missing /usr/libexec/virgl_render_server");
+
     // The renderer belongs to the guest. Detach it from the viewer and keep
     // only its socket open so that QEMU's exit ends the renderer session.
     const int childFd = 3;
@@ -93,6 +97,7 @@ template <typename T> T symbol(QLibrary &lib, const char *name) {
 bool startWithVenus(void *domain, const char *xml) {
     const Renderer config = configuration(xml);
     if (config.fdset < 0) return false;
+
     QLibrary virt("libvirt.so.0"), qemu("libvirt-qemu.so.0");
     using Flags  = int (*)(void *, unsigned);
     using Action = int (*)(void *);
@@ -104,6 +109,7 @@ bool startWithVenus(void *domain, const char *xml) {
     auto state   = symbol<int (*)(void *, int *, int *, unsigned)>(virt, "virDomainGetState");
     auto destroy = symbol<Action>(virt, "virDomainDestroy");
     auto monitor = symbol<Monitor>(qemu, "virDomainQemuMonitorCommandWithFiles");
+
     if (saved(domain, 0) != 0)
         throw std::runtime_error("Venus needs a cold boot without a managed save");
     // A domain's ICD path runs in the viewer user's security context.
@@ -114,15 +120,18 @@ bool startWithVenus(void *domain, const char *xml) {
             !manifest.isFile() || manifest.suffix() != "json" || manifest.ownerId() != 0)
             throw std::runtime_error("Expected a system Vulkan driver manifest");
     }
+
     auto socket = rendererSocket(config);
     const auto command =
         QByteArray(R"({"execute":"add-fd","arguments":{"opaque":"venus","fdset-id":)") +
         QByteArray::number(config.fdset) + "}}";
+
     // QEMU consumes this fd on the first guest GPU initialization. The vCPUs
     // must remain stopped until QMP confirms the requested set is populated.
     constexpr unsigned StartPaused = 1;
     if (start(domain, StartPaused) < 0)
         throw std::runtime_error("Starting paused Venus domain failed");
+
     try {
         int fd       = socket.get();
         char *result = nullptr;
@@ -136,6 +145,7 @@ bool startWithVenus(void *domain, const char *xml) {
                     .value("fdset-id")
                     .toInt(-1) != config.fdset)
             throw std::runtime_error("Attaching the Venus renderer failed");
+
         if (resume(domain) < 0) throw std::runtime_error("Resuming the Venus domain failed");
     } catch (...) {
         int current          = 0;

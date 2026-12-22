@@ -89,18 +89,18 @@ void DisplayWidget::paintGL() {
     if (!dmaBufSnapshot_.inWidget() && !drawTexture(presentTexture, true)) {
         return;
     }
-    ++paintedFrames_;
+    ++metrics_.paintedFrames;
     if (isSoftware) {
-        ++paintedSoftwareFrames_;
-        if (!firstSoftwareFrameLogged_) {
-            firstSoftwareFrameLogged_ = true;
+        ++metrics_.paintedSoftwareFrames;
+        if (!metrics_.firstSoftwareFrameLogged) {
+            metrics_.firstSoftwareFrameLogged = true;
             qInfo() << "Rendered first QEMU software frame" << guestWidth_ << "x" << guestHeight_;
         }
     } else if (dmaBufSnapshot_.inWidget() || presentTexture) {
         presenter_.painted();
-        ++paintedDmaBufFrames_;
-        if (!firstDmaBufFrameLogged_) {
-            firstDmaBufFrameLogged_ = true;
+        ++metrics_.paintedDmaBufFrames;
+        if (!metrics_.firstDmaBufFrameLogged) {
+            metrics_.firstDmaBufFrameLogged = true;
             qInfo() << "Rendered first QEMU DMA-BUF snapshot" << guestWidth_ << "x" << guestHeight_;
         }
     }
@@ -114,20 +114,20 @@ void DisplayWidget::reportDmaBufPerformance() {
     using Clock    = std::chrono::steady_clock;
     const auto now = Clock::now();
     const auto windowNanoseconds =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now - dmaBufMetricsWindowStart_)
-            .count();
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now - metrics_.windowStart).count();
     if (windowNanoseconds <
         std::chrono::duration_cast<std::chrono::nanoseconds>(MetricsWindow).count()) {
         return;
     }
 
     const double seconds       = static_cast<double>(windowNanoseconds) / 1.0e9;
-    const auto updateCalls     = dmaBufUpdateCalls_ - lastReportedDmaBufUpdateCalls_;
-    const auto renderedUpdates = dmaBufUpdatesRendered_ - lastReportedDmaBufUpdatesRendered_;
-    const auto paintCpuTime    = paintCpuTimeNanoseconds_ - lastReportedPaintCpuTimeNanoseconds_;
-    const auto paintCpuSamples = paintCpuSamples_ - lastReportedPaintCpuSamples_;
-    const auto submissionTime = submissionTimeNanoseconds_ - lastReportedSubmissionTimeNanoseconds_;
-    const auto submissionSamples = submissionSamples_ - lastReportedSubmissionSamples_;
+    const auto updateCalls     = metrics_.updateCalls - metrics_.lastReportedUpdateCalls;
+    const auto renderedUpdates = metrics_.updatesRendered - metrics_.lastReportedUpdatesRendered;
+    const auto paintCpuTime    = metrics_.paintCpuTimeNs - metrics_.lastReportedPaintCpuTimeNs;
+    const auto paintCpuSamples = metrics_.paintCpuSamples - metrics_.lastReportedPaintCpuSamples;
+    const auto submissionTime  = metrics_.submissionTimeNs - metrics_.lastReportedSubmissionTimeNs;
+    const auto submissionSamples =
+        metrics_.submissionSamples - metrics_.lastReportedSubmissionSamples;
     qInfo() << "DMA-BUF window:" << updateCalls << "updates at"
             << static_cast<double>(updateCalls) / seconds << "Hz;" << renderedUpdates
             << "captures; mean snapshot CPU"
@@ -138,16 +138,16 @@ void DisplayWidget::reportDmaBufPerformance() {
             << (submissionSamples == 0 ? 0.0
                                        : static_cast<double>(submissionTime) /
                                              static_cast<double>(submissionSamples) / 1.0e6)
-            << "/" << static_cast<double>(maxSubmissionWindowNanoseconds_) / 1.0e6 << "ms";
+            << "/" << static_cast<double>(metrics_.maxSubmissionWindowNs) / 1.0e6 << "ms";
 
-    dmaBufMetricsWindowStart_              = now;
-    lastReportedDmaBufUpdateCalls_         = dmaBufUpdateCalls_;
-    lastReportedDmaBufUpdatesRendered_     = dmaBufUpdatesRendered_;
-    lastReportedPaintCpuTimeNanoseconds_   = paintCpuTimeNanoseconds_;
-    lastReportedPaintCpuSamples_           = paintCpuSamples_;
-    lastReportedSubmissionTimeNanoseconds_ = submissionTimeNanoseconds_;
-    lastReportedSubmissionSamples_         = submissionSamples_;
-    maxSubmissionWindowNanoseconds_        = 0;
+    metrics_.windowStart                   = now;
+    metrics_.lastReportedUpdateCalls       = metrics_.updateCalls;
+    metrics_.lastReportedUpdatesRendered   = metrics_.updatesRendered;
+    metrics_.lastReportedPaintCpuTimeNs    = metrics_.paintCpuTimeNs;
+    metrics_.lastReportedPaintCpuSamples   = metrics_.paintCpuSamples;
+    metrics_.lastReportedSubmissionTimeNs  = metrics_.submissionTimeNs;
+    metrics_.lastReportedSubmissionSamples = metrics_.submissionSamples;
+    metrics_.maxSubmissionWindowNs         = 0;
 }
 
 void DisplayWidget::setDmaBuf(UniqueFd fd, const DmaBufLayout &layout) {
@@ -188,138 +188,15 @@ void DisplayWidget::setDmaBuf(UniqueFd fd, const DmaBufLayout &layout) {
 }
 
 UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
-    UniqueFd fence;
-    const auto consume = [this, &fence, &damage] {
-        const auto now = std::chrono::steady_clock::now();
-        ++dmaBufUpdateCalls_;
-        if (dmaBufUpdateCalls_ == 1) {
-            dmaBufMetricsWindowStart_ = now;
-        }
-        if (!firstDmaBufUpdate_) {
-            firstDmaBufUpdate_ = now;
-        }
-        if (lastDmaBufUpdate_) {
-            const auto interval = now - *lastDmaBufUpdate_;
-            if (interval < MetricsFrameBudget) {
-                ++dmaBufIntervalBuckets_[0];
-            } else if (interval < MetricsFrameBudget * 2) {
-                ++dmaBufIntervalBuckets_[1];
-            } else if (interval < MetricsFrameBudget * 4) {
-                ++dmaBufIntervalBuckets_[2];
-            } else {
-                ++dmaBufIntervalBuckets_[3];
-            }
-        }
-        lastDmaBufUpdate_ = now;
-
-        if (!glReady_ || gl_ == nullptr || !renderer_->isReady() || !isValid()) {
-            if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
-                return;
-            }
-            const QString message = QStringLiteral("Cannot consume QEMU DMA-BUF update: the OpenGL "
-                                                   "widget is not ready.");
-            showScanoutError(message);
-            throw std::runtime_error(message.toStdString());
-        }
-
-        makeCurrent();
-        if (QOpenGLContext::currentContext() != context()) {
-            const QString message =
-                QStringLiteral("Cannot make the DMA-BUF OpenGL context current.");
-            showScanoutError(message);
-            throw std::runtime_error(message.toStdString());
-        }
-        auto *dma = std::get_if<DmaBufBacking>(&backing_);
-        if (damage.bufferId) {
-            auto entry = buffers_.find(damage.bufferId);
-            if (entry == buffers_.end()) {
-                doneCurrent();
-                throw std::runtime_error("Missing registered DMA-BUF");
-            }
-            dma = &entry->second;
-            if (activeBuffer_ != damage.bufferId) {
-                releaseSource();
-                activeBuffer_ = damage.bufferId;
-                guestWidth_   = dma->layout.width;
-                guestHeight_  = dma->layout.height;
-                // A different producer buffer need not share the previous contents.
-                dma->firstUpdate = true;
-            }
-        }
-        if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || !dma->texture) {
-            doneCurrent();
-            const QString message =
-                QStringLiteral("Cannot consume QEMU DMA-BUF update: no imported "
-                               "framebuffer is available.");
-            showScanoutError(message);
-            throw std::runtime_error(message.toStdString());
-        }
-
-        const std::clock_t cpuStart = std::clock();
-        const QSize scanout(static_cast<int>(dma->layout.width),
-                            static_cast<int>(dma->layout.height));
-        // At 1:1 physical resolution Qt's retained color buffer can itself be
-        // the snapshot. No repaint may read the DMA-BUF after the fence reply.
-        const bool exact = framebufferSize_ == scanout;
-        const GLuint target =
-            exact && updateBehavior() == PartialUpdate ? defaultFramebufferObject() : 0;
-        const bool partial = !dma->firstUpdate && !damage.full &&
-                             (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
-        const bool rendered       = dmaBufSnapshot_.capture(*gl_, scanout, [this, dma] {
-            return drawTexture(dma->texture, dma->layout.y0Top);
-        }, partial ? QRect(damage.x, damage.y, damage.width, damage.height) : QRect(), target);
-        const std::clock_t cpuEnd = std::clock();
-        if (cpuStart != static_cast<std::clock_t>(-1) && cpuEnd != static_cast<std::clock_t>(-1) &&
-            cpuEnd >= cpuStart) {
-            const auto cpuNanoseconds = static_cast<std::uint64_t>(
-                (static_cast<double>(cpuEnd - cpuStart) * 1.0e9) / CLOCKS_PER_SEC);
-            paintCpuTimeNanoseconds_ += cpuNanoseconds;
-            ++paintCpuSamples_;
-        }
-        // Finish reading QEMU's shared buffer before acknowledging the update.
-        const auto submitStart = std::chrono::steady_clock::now();
-        if (rendered) {
-            fence = frameFence_.submit(*gl_);
-            if (fence) {
-                ++exportedFences_;
-            }
-        } else {
-            gl_->glFinish();
-        }
-        const auto submitNanoseconds =
-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                           std::chrono::steady_clock::now() - submitStart)
-                                           .count());
-        submissionTimeNanoseconds_ += submitNanoseconds;
-        maxSubmissionWindowNanoseconds_ =
-            std::max(maxSubmissionWindowNanoseconds_, submitNanoseconds);
-        ++submissionSamples_;
-        if (rendered) {
-            dma->firstUpdate = false;
-            ++dmaBufUpdatesRendered_;
-        }
-        doneCurrent();
-        reportDmaBufPerformance();
-        if (!rendered) {
-            const QString message =
-                QStringLiteral("Could not capture an owned QEMU DMA-BUF snapshot.");
-            showScanoutError(message);
-            throw std::runtime_error(message.toStdString());
-        }
-
-        traceFrame(damage.id, "captured", bool(fence), target != 0);
-        presenter_.captured(damage.id, partial);
-    };
-
     if (QThread::currentThread() == thread()) {
-        consume();
-        return fence;
+        return consumeDmaBufUpdateOnGuiThread(damage);
     }
 
+    UniqueFd fence;
     std::exception_ptr failure;
     const bool invoked = QMetaObject::invokeMethod(this, [&] {
         try {
-            consume();
+            fence = consumeDmaBufUpdateOnGuiThread(damage);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -330,6 +207,128 @@ UniqueFd DisplayWidget::consumeDmaBufUpdate(const FrameDamage &damage) {
     if (failure) {
         std::rethrow_exception(failure);
     }
+    return fence;
+}
+
+UniqueFd DisplayWidget::consumeDmaBufUpdateOnGuiThread(const FrameDamage &damage) {
+    const auto now = std::chrono::steady_clock::now();
+    ++metrics_.updateCalls;
+    if (metrics_.updateCalls == 1) {
+        metrics_.windowStart = now;
+    }
+    if (!metrics_.firstUpdate) {
+        metrics_.firstUpdate = now;
+    }
+    if (metrics_.lastUpdate) {
+        const auto interval = now - *metrics_.lastUpdate;
+        if (interval < MetricsFrameBudget) {
+            ++metrics_.intervalBuckets[0];
+        } else if (interval < MetricsFrameBudget * 2) {
+            ++metrics_.intervalBuckets[1];
+        } else if (interval < MetricsFrameBudget * 4) {
+            ++metrics_.intervalBuckets[2];
+        } else {
+            ++metrics_.intervalBuckets[3];
+        }
+    }
+    metrics_.lastUpdate = now;
+
+    if (!glReady_ || gl_ == nullptr || !renderer_->isReady() || !isValid()) {
+        if (!isVisible() || (window() != nullptr && window()->isMinimized())) {
+            return UniqueFd{};
+        }
+        const QString message = QStringLiteral("Cannot consume QEMU DMA-BUF update: the OpenGL "
+                                               "widget is not ready.");
+        showScanoutError(message);
+        throw std::runtime_error(message.toStdString());
+    }
+
+    makeCurrent();
+    if (QOpenGLContext::currentContext() != context()) {
+        const QString message = QStringLiteral("Cannot make the DMA-BUF OpenGL context current.");
+        showScanoutError(message);
+        throw std::runtime_error(message.toStdString());
+    }
+
+    auto *dma = std::get_if<DmaBufBacking>(&backing_);
+    if (damage.bufferId) {
+        auto entry = buffers_.find(damage.bufferId);
+        if (entry == buffers_.end()) {
+            doneCurrent();
+            throw std::runtime_error("Missing registered DMA-BUF");
+        }
+        dma = &entry->second;
+        if (activeBuffer_ != damage.bufferId) {
+            releaseSource();
+            activeBuffer_ = damage.bufferId;
+            guestWidth_   = dma->layout.width;
+            guestHeight_  = dma->layout.height;
+            // A different producer buffer need not share the previous contents.
+            dma->firstUpdate = true;
+        }
+    }
+    if (dma == nullptr || dma->image == EGL_NO_IMAGE_KHR || !dma->texture) {
+        doneCurrent();
+        const QString message = QStringLiteral("Cannot consume QEMU DMA-BUF update: no imported "
+                                               "framebuffer is available.");
+        showScanoutError(message);
+        throw std::runtime_error(message.toStdString());
+    }
+
+    const std::clock_t cpuStart = std::clock();
+    const QSize scanout(static_cast<int>(dma->layout.width), static_cast<int>(dma->layout.height));
+    // At 1:1 physical resolution Qt's retained color buffer can itself be
+    // the snapshot. No repaint may read the DMA-BUF after the fence reply.
+    const bool exact = framebufferSize_ == scanout;
+    const GLuint target =
+        exact && updateBehavior() == PartialUpdate ? defaultFramebufferObject() : 0;
+    const bool partial  = !dma->firstUpdate && !damage.full &&
+                          (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
+    const bool rendered = dmaBufSnapshot_.capture(*gl_, scanout, [this, dma] {
+        return drawTexture(dma->texture, dma->layout.y0Top);
+    }, partial ? QRect(damage.x, damage.y, damage.width, damage.height) : QRect(), target);
+    const std::clock_t cpuEnd = std::clock();
+    if (cpuStart != static_cast<std::clock_t>(-1) && cpuEnd != static_cast<std::clock_t>(-1) &&
+        cpuEnd >= cpuStart) {
+        const auto cpuNanoseconds = static_cast<std::uint64_t>(
+            (static_cast<double>(cpuEnd - cpuStart) * 1.0e9) / CLOCKS_PER_SEC);
+        metrics_.paintCpuTimeNs += cpuNanoseconds;
+        ++metrics_.paintCpuSamples;
+    }
+
+    // Finish reading QEMU's shared buffer before acknowledging the update.
+    UniqueFd fence;
+    const auto submitStart = std::chrono::steady_clock::now();
+    if (rendered) {
+        fence = frameFence_.submit(*gl_);
+        if (fence) {
+            ++metrics_.exportedFences;
+        }
+    } else {
+        gl_->glFinish();
+    }
+    const auto submitNanoseconds =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now() - submitStart)
+                                       .count());
+    metrics_.submissionTimeNs += submitNanoseconds;
+    metrics_.maxSubmissionWindowNs = std::max(metrics_.maxSubmissionWindowNs, submitNanoseconds);
+    ++metrics_.submissionSamples;
+    if (rendered) {
+        dma->firstUpdate = false;
+        ++metrics_.updatesRendered;
+    }
+
+    doneCurrent();
+    reportDmaBufPerformance();
+    if (!rendered) {
+        const QString message = QStringLiteral("Could not capture an owned QEMU DMA-BUF snapshot.");
+        showScanoutError(message);
+        throw std::runtime_error(message.toStdString());
+    }
+
+    traceFrame(damage.id, "captured", bool(fence), target != 0);
+    presenter_.captured(damage.id, partial);
     return fence;
 }
 
@@ -424,9 +423,9 @@ void DisplayWidget::releaseDmaBuf(DmaBufBacking &dma) {
 }
 
 bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
-    ++dmaBufImportAttempts_;
+    ++metrics_.importAttempts;
     const auto fail = [this, error](const QString &message) {
-        ++dmaBufImportFailures_;
+        ++metrics_.importFailures;
         *error = message;
         return false;
     };
@@ -479,6 +478,7 @@ bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
         return fail(QStringLiteral("glGenTextures failed with GL error 0x%1.")
                         .arg(QString::number(glError, 16)));
     }
+
     gl_->glBindTexture(GL_TEXTURE_2D, dma.texture);
     gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -495,11 +495,12 @@ bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
                                    "error 0x%1.")
                         .arg(QString::number(glError, 16)));
     }
-    if (!dmaBufImportSuccesses_) {
+
+    if (!metrics_.importSuccesses) {
         qInfo() << "Imported QEMU DMA-BUF scanout" << dma.layout.width << "x" << dma.layout.height
                 << "fourcc" << dma.layout.format.fourcc << "modifier" << dma.layout.format.modifier;
     }
-    ++dmaBufImportSuccesses_;
+    ++metrics_.importSuccesses;
     return true;
 }
 

@@ -99,6 +99,10 @@ void returnInvalidArguments(GDBusMethodInvocation *invocation, const char *messa
                                                   G_DBUS_ERROR_INVALID_ARGS, message);
 }
 
+void replyEmpty(GDBusMethodInvocation *invocation) {
+    g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
+}
+
 } // namespace
 
 // GIO dispatches registered object callbacks on the registering thread's
@@ -281,6 +285,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName, GVariant *parameters
         dispatchDmaBuf3(methodName, parameters, invocation);
         return;
     }
+
     const bool transition =
         g_str_has_prefix(methodName, "Scanout") || g_str_equal(methodName, "Disable");
     if (closing_) {
@@ -292,14 +297,17 @@ void QemuDbusClient::dispatchMethod(const char *methodName, GVariant *parameters
         }
         return;
     }
+
     if (!deferredMethods_.empty() || ((transition || pooled) && pendingFence_)) {
         deferredMethods_.push_back(invocation);
         return;
     }
+
     if (pooled && !g_str_equal(methodName, "Disable")) {
         dispatchDmaBuf3(methodName, parameters, invocation);
         return;
     }
+
     if (transition) {
         // The queued damage refers to an obsolete scanout. No GPU read was
         // submitted for it, so it can be acknowledged without a capture.
@@ -307,182 +315,224 @@ void QemuDbusClient::dispatchMethod(const char *methodName, GVariant *parameters
         scanoutWidth_  = 0;
         scanoutHeight_ = 0;
     }
+
     if (g_str_equal(methodName, "Disable")) {
-        if (++disableCalls_ == 1) {
-            g_message("First QEMU listener Disable call");
-        }
-        for (const auto &[id, layout] : layouts_)
-            callbacks_.pool.remove(id);
-        layouts_.clear();
-        if (callbacks_.disable) {
-            callbacks_.disable();
-        }
+        handleDisable(invocation);
     } else if (g_str_equal(methodName, "Scanout")) {
-        ++softwareScanoutCalls_;
-        guint32 width   = 0;
-        guint32 height  = 0;
-        guint32 stride  = 0;
-        guint32 format  = 0;
-        GVariant *array = nullptr;
-        g_variant_get(parameters, "(uuuu@ay)", &width, &height, &stride, &format, &array);
-        if (softwareScanoutCalls_ == 1) {
-            g_message("First QEMU software Scanout: %ux%u stride=%u format=0x%08x "
-                      "bytes=%zu",
-                      width, height, stride, format, byteArraySize(array));
-        }
-        const auto bytesPerPixel   = scanout::softwareBytesPerPixel(format);
-        const std::size_t dataSize = byteArraySize(array);
-        if (!bytesPerPixel || !scanout::packedBufferFits(width, height, stride, *bytesPerPixel,
-                                                         scanout::MaxBufferBytes, dataSize)) {
-            g_variant_unref(array);
-            returnInvalidArguments(invocation, "Invalid software scanout dimensions, format, "
-                                               "stride, or data length");
-            return;
-        }
-        wire::Bytes data = copyByteArray(array);
-        g_variant_unref(array);
-        if (callbacks_.scanoutSoftware) {
-            callbacks_.scanoutSoftware(width, height, stride, format, std::move(data));
-        }
+        handleScanout(parameters, invocation);
     } else if (g_str_equal(methodName, "Update")) {
-        ++softwareUpdateCalls_;
-        gint32 x        = 0;
-        gint32 y        = 0;
-        gint32 width    = 0;
-        gint32 height   = 0;
-        guint32 stride  = 0;
-        guint32 format  = 0;
-        GVariant *array = nullptr;
-        g_variant_get(parameters, "(iiiiuu@ay)", &x, &y, &width, &height, &stride, &format, &array);
-        if (softwareUpdateCalls_ == 1) {
-            g_message("First QEMU software Update: x=%d y=%d %dx%d stride=%u "
-                      "format=0x%08x bytes=%zu",
-                      x, y, width, height, stride, format, byteArraySize(array));
-        }
-        const auto bytesPerPixel   = scanout::softwareBytesPerPixel(format);
-        const std::size_t dataSize = byteArraySize(array);
-        if (!bytesPerPixel ||
-            !scanout::updateRegionFits(x, y, width, height, scanout::MaxDimension,
-                                       scanout::MaxDimension) ||
-            !scanout::packedBufferFits(static_cast<std::uint32_t>(width),
-                                       static_cast<std::uint32_t>(height), stride, *bytesPerPixel,
-                                       scanout::MaxBufferBytes, dataSize)) {
-            g_variant_unref(array);
-            returnInvalidArguments(invocation, "Invalid software update dimensions, format, "
-                                               "stride, or data length");
-            return;
-        }
-        wire::Bytes data = copyByteArray(array);
-        g_variant_unref(array);
-        if (callbacks_.updateSoftware) {
-            callbacks_.updateSoftware(x, y, width, height, stride, format, std::move(data));
-        }
+        handleUpdate(parameters, invocation);
     } else if (g_str_equal(methodName, "ScanoutDMABUF")) {
-        ++dmaBufScanoutCalls_;
-        gint handle      = -1;
-        guint32 width    = 0;
-        guint32 height   = 0;
-        guint32 stride   = 0;
-        guint32 fourcc   = 0;
-        guint64 modifier = 0;
-        gboolean y0Top   = FALSE;
-        g_variant_get(parameters, "(huuuutb)", &handle, &width, &height, &stride, &fourcc,
-                      &modifier, &y0Top);
-        if (dmaBufScanoutCalls_ == 1) {
-            g_message("First QEMU DMA-BUF Scanout: %ux%u stride=%u fourcc=0x%08x "
-                      "modifier=%" G_GUINT64_FORMAT " y0_top=%s",
-                      width, height, stride, fourcc, modifier, y0Top ? "true" : "false");
-        }
-        GDBusMessage *message = g_dbus_method_invocation_get_message(invocation);
-        GUnixFDList *fdList   = g_dbus_message_get_unix_fd_list(message);
-        if (fdList == nullptr) {
-            returnInvalidArguments(invocation, "ScanoutDMABUF omitted its Unix FD list");
-            return;
-        }
-        GError *error = nullptr;
-        UniqueFd fd(g_unix_fd_list_get(fdList, handle, &error));
-        if (!fd) {
-            throwGError("Reading DMA-BUF FD from D-Bus", error);
-        }
-        const auto bytesPerPixel = scanout::drmBytesPerPixel(fourcc);
-        if (!bytesPerPixel || !scanout::packedBufferSize(width, height, stride, *bytesPerPixel,
-                                                         scanout::MaxBufferBytes)) {
-            returnInvalidArguments(invocation, "Invalid DMA-BUF format, dimensions, or stride");
-            return;
-        }
-        scanoutWidth_  = width;
-        scanoutHeight_ = height;
-        if (callbacks_.scanoutDmaBuf) {
-            // The legacy protocol describes one plane at offset zero.
-            callbacks_.scanoutDmaBuf(
-                std::move(fd), {{fourcc, modifier}, width, height, stride, 0, y0Top != FALSE});
-        }
+        handleScanoutDmaBuf(parameters, invocation);
     } else if (g_str_equal(methodName, "UpdateDMABUF")) {
-        ++dmaBufUpdateCalls_;
-        gint32 x      = 0;
-        gint32 y      = 0;
-        gint32 width  = 0;
-        gint32 height = 0;
-        g_variant_get(parameters, "(iiii)", &x, &y, &width, &height);
-        if (dmaBufUpdateCalls_ == 1) {
-            g_message("First QEMU DMA-BUF Update: x=%d y=%d %dx%d", x, y, width, height);
-        }
-        // QEMU may issue one call per damage rectangle in one refresh. Keep
-        // every invocation until one snapshot covers the accumulated damage.
-        if (queuedUpdates_.empty()) {
-            damage_.id = ++batchId_;
-            traceFrame(damage_.id, "arrival");
-        }
-        damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
-        queuedUpdates_.push_back(invocation);
-        if (!captureSource_ && !fenceSource_) {
-            // Let already queued calls share one read. A virgl resource flush can
-            // be a single partial rectangle and blocks the next GPU command until
-            // our reply, so never wait for a timer to collect speculative damage.
-            captureSource_ = g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
-                auto *self           = static_cast<QemuDbusClient *>(data);
-                self->captureSource_ = 0;
-                self->captureUpdates();
-                return G_SOURCE_REMOVE;
-            }, this, nullptr);
-        }
-        return;
+        handleUpdateDmaBuf(parameters, invocation);
     } else if (g_str_equal(methodName, "MouseSet")) {
-        ++mouseSetCalls_;
-        gint32 x  = 0;
-        gint32 y  = 0;
-        gint32 on = 0;
-        g_variant_get(parameters, "(iii)", &x, &y, &on);
-        if (callbacks_.mouseSet) {
-            callbacks_.mouseSet(x, y, on);
-        }
+        handleMouseSet(parameters, invocation);
     } else if (g_str_equal(methodName, "CursorDefine")) {
-        ++cursorDefineCalls_;
-        gint32 width    = 0;
-        gint32 height   = 0;
-        gint32 hotX     = 0;
-        gint32 hotY     = 0;
-        GVariant *array = nullptr;
-        g_variant_get(parameters, "(iiii@ay)", &width, &height, &hotX, &hotY, &array);
-        wire::Bytes data = copyByteArray(array);
-        g_variant_unref(array);
-        const std::uint64_t required =
-            width > 0 && height > 0
-                ? static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4U
-                : 0;
-        if (required == 0 || required > MaxCursorBuffer || required > data.size()) {
-            returnInvalidArguments(invocation, "Invalid cursor dimensions or data length");
-            return;
-        }
-        if (callbacks_.cursorDefine) {
-            callbacks_.cursorDefine(width, height, hotX, hotY, std::move(data));
-        }
+        handleCursorDefine(parameters, invocation);
     } else {
         returnInvalidArguments(invocation, "Unsupported listener method");
+    }
+}
+
+void QemuDbusClient::handleDisable(GDBusMethodInvocation *invocation) {
+    if (++disableCalls_ == 1) {
+        g_message("First QEMU listener Disable call");
+    }
+    for (const auto &[id, layout] : layouts_)
+        callbacks_.pool.remove(id);
+    layouts_.clear();
+    if (callbacks_.disable) {
+        callbacks_.disable();
+    }
+    replyEmpty(invocation);
+}
+
+void QemuDbusClient::handleScanout(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++softwareScanoutCalls_;
+    guint32 width   = 0;
+    guint32 height  = 0;
+    guint32 stride  = 0;
+    guint32 format  = 0;
+    GVariant *array = nullptr;
+    g_variant_get(parameters, "(uuuu@ay)", &width, &height, &stride, &format, &array);
+    if (softwareScanoutCalls_ == 1) {
+        g_message("First QEMU software Scanout: %ux%u stride=%u format=0x%08x "
+                  "bytes=%zu",
+                  width, height, stride, format, byteArraySize(array));
+    }
+
+    const auto bytesPerPixel   = scanout::softwareBytesPerPixel(format);
+    const std::size_t dataSize = byteArraySize(array);
+    if (!bytesPerPixel || !scanout::packedBufferFits(width, height, stride, *bytesPerPixel,
+                                                     scanout::MaxBufferBytes, dataSize)) {
+        g_variant_unref(array);
+        returnInvalidArguments(invocation, "Invalid software scanout dimensions, format, "
+                                           "stride, or data length");
         return;
     }
 
-    g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
+    wire::Bytes data = copyByteArray(array);
+    g_variant_unref(array);
+    if (callbacks_.scanoutSoftware) {
+        callbacks_.scanoutSoftware(width, height, stride, format, std::move(data));
+    }
+    replyEmpty(invocation);
+}
+
+void QemuDbusClient::handleUpdate(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++softwareUpdateCalls_;
+    gint32 x        = 0;
+    gint32 y        = 0;
+    gint32 width    = 0;
+    gint32 height   = 0;
+    guint32 stride  = 0;
+    guint32 format  = 0;
+    GVariant *array = nullptr;
+    g_variant_get(parameters, "(iiiiuu@ay)", &x, &y, &width, &height, &stride, &format, &array);
+    if (softwareUpdateCalls_ == 1) {
+        g_message("First QEMU software Update: x=%d y=%d %dx%d stride=%u "
+                  "format=0x%08x bytes=%zu",
+                  x, y, width, height, stride, format, byteArraySize(array));
+    }
+
+    const auto bytesPerPixel   = scanout::softwareBytesPerPixel(format);
+    const std::size_t dataSize = byteArraySize(array);
+    if (!bytesPerPixel ||
+        !scanout::updateRegionFits(x, y, width, height, scanout::MaxDimension,
+                                   scanout::MaxDimension) ||
+        !scanout::packedBufferFits(static_cast<std::uint32_t>(width),
+                                   static_cast<std::uint32_t>(height), stride, *bytesPerPixel,
+                                   scanout::MaxBufferBytes, dataSize)) {
+        g_variant_unref(array);
+        returnInvalidArguments(invocation, "Invalid software update dimensions, format, "
+                                           "stride, or data length");
+        return;
+    }
+
+    wire::Bytes data = copyByteArray(array);
+    g_variant_unref(array);
+    if (callbacks_.updateSoftware) {
+        callbacks_.updateSoftware(x, y, width, height, stride, format, std::move(data));
+    }
+    replyEmpty(invocation);
+}
+
+void QemuDbusClient::handleScanoutDmaBuf(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++dmaBufScanoutCalls_;
+    gint handle      = -1;
+    guint32 width    = 0;
+    guint32 height   = 0;
+    guint32 stride   = 0;
+    guint32 fourcc   = 0;
+    guint64 modifier = 0;
+    gboolean y0Top   = FALSE;
+    g_variant_get(parameters, "(huuuutb)", &handle, &width, &height, &stride, &fourcc, &modifier,
+                  &y0Top);
+    if (dmaBufScanoutCalls_ == 1) {
+        g_message("First QEMU DMA-BUF Scanout: %ux%u stride=%u fourcc=0x%08x "
+                  "modifier=%" G_GUINT64_FORMAT " y0_top=%s",
+                  width, height, stride, fourcc, modifier, y0Top ? "true" : "false");
+    }
+
+    GDBusMessage *message = g_dbus_method_invocation_get_message(invocation);
+    GUnixFDList *fdList   = g_dbus_message_get_unix_fd_list(message);
+    if (fdList == nullptr) {
+        returnInvalidArguments(invocation, "ScanoutDMABUF omitted its Unix FD list");
+        return;
+    }
+
+    GError *error = nullptr;
+    UniqueFd fd(g_unix_fd_list_get(fdList, handle, &error));
+    if (!fd) {
+        throwGError("Reading DMA-BUF FD from D-Bus", error);
+    }
+
+    const auto bytesPerPixel = scanout::drmBytesPerPixel(fourcc);
+    if (!bytesPerPixel || !scanout::packedBufferSize(width, height, stride, *bytesPerPixel,
+                                                     scanout::MaxBufferBytes)) {
+        returnInvalidArguments(invocation, "Invalid DMA-BUF format, dimensions, or stride");
+        return;
+    }
+
+    scanoutWidth_  = width;
+    scanoutHeight_ = height;
+    if (callbacks_.scanoutDmaBuf) {
+        // The legacy protocol describes one plane at offset zero.
+        callbacks_.scanoutDmaBuf(std::move(fd),
+                                 {{fourcc, modifier}, width, height, stride, 0, y0Top != FALSE});
+    }
+    replyEmpty(invocation);
+}
+
+void QemuDbusClient::handleUpdateDmaBuf(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++dmaBufUpdateCalls_;
+    gint32 x      = 0;
+    gint32 y      = 0;
+    gint32 width  = 0;
+    gint32 height = 0;
+    g_variant_get(parameters, "(iiii)", &x, &y, &width, &height);
+    if (dmaBufUpdateCalls_ == 1) {
+        g_message("First QEMU DMA-BUF Update: x=%d y=%d %dx%d", x, y, width, height);
+    }
+
+    // QEMU may issue one call per damage rectangle in one refresh. Keep
+    // every invocation until one snapshot covers the accumulated damage.
+    if (queuedUpdates_.empty()) {
+        damage_.id = ++batchId_;
+        traceFrame(damage_.id, "arrival");
+    }
+    damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
+    queuedUpdates_.push_back(invocation);
+    if (!captureSource_ && !fenceSource_) {
+        // Let already queued calls share one read. A virgl resource flush can
+        // be a single partial rectangle and blocks the next GPU command until
+        // our reply, so never wait for a timer to collect speculative damage.
+        captureSource_ = g_idle_add_full(G_PRIORITY_DEFAULT, [](gpointer data) -> gboolean {
+            auto *self           = static_cast<QemuDbusClient *>(data);
+            self->captureSource_ = 0;
+            self->captureUpdates();
+            return G_SOURCE_REMOVE;
+        }, this, nullptr);
+    }
+}
+
+void QemuDbusClient::handleMouseSet(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++mouseSetCalls_;
+    gint32 x  = 0;
+    gint32 y  = 0;
+    gint32 on = 0;
+    g_variant_get(parameters, "(iii)", &x, &y, &on);
+    if (callbacks_.mouseSet) {
+        callbacks_.mouseSet(x, y, on);
+    }
+    replyEmpty(invocation);
+}
+
+void QemuDbusClient::handleCursorDefine(GVariant *parameters, GDBusMethodInvocation *invocation) {
+    ++cursorDefineCalls_;
+    gint32 width    = 0;
+    gint32 height   = 0;
+    gint32 hotX     = 0;
+    gint32 hotY     = 0;
+    GVariant *array = nullptr;
+    g_variant_get(parameters, "(iiii@ay)", &width, &height, &hotX, &hotY, &array);
+    wire::Bytes data = copyByteArray(array);
+    g_variant_unref(array);
+
+    const std::uint64_t required =
+        width > 0 && height > 0
+            ? static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4U
+            : 0;
+    if (required == 0 || required > MaxCursorBuffer || required > data.size()) {
+        returnInvalidArguments(invocation, "Invalid cursor dimensions or data length");
+        return;
+    }
+
+    if (callbacks_.cursorDefine) {
+        callbacks_.cursorDefine(width, height, hotX, hotY, std::move(data));
+    }
+    replyEmpty(invocation);
 }
 
 } // namespace vqt

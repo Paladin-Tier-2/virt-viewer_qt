@@ -58,28 +58,29 @@ DisplayWidget::DisplayWidget(QWidget *parent)
 
 DisplayWidget::~DisplayWidget() {
     resizeTimer_.stop();
-    qInfo() << "Display backing summary: software frames=" << paintedSoftwareFrames_
-            << "DMA-BUF frames=" << paintedDmaBufFrames_
-            << "DMA-BUF import attempts=" << dmaBufImportAttempts_
-            << "successes=" << dmaBufImportSuccesses_ << "failures=" << dmaBufImportFailures_;
-    qInfo() << "DMA-BUF updates:" << dmaBufUpdateCalls_ << "captures:" << dmaBufUpdatesRendered_
-            << "native fences:" << exportedFences_
+    qInfo() << "Display backing summary: software frames=" << metrics_.paintedSoftwareFrames
+            << "DMA-BUF frames=" << metrics_.paintedDmaBufFrames
+            << "DMA-BUF import attempts=" << metrics_.importAttempts
+            << "successes=" << metrics_.importSuccesses << "failures=" << metrics_.importFailures;
+    qInfo() << "DMA-BUF updates:" << metrics_.updateCalls << "captures:" << metrics_.updatesRendered
+            << "native fences:" << metrics_.exportedFences
             << "interval buckets (<4.17, 4.17-8.33, 8.33-16.67, >=16.67 ms):"
-            << dmaBufIntervalBuckets_;
-    if (firstDmaBufUpdate_ && lastDmaBufUpdate_ && *lastDmaBufUpdate_ > *firstDmaBufUpdate_) {
+            << metrics_.intervalBuckets;
+    if (metrics_.firstUpdate && metrics_.lastUpdate &&
+        *metrics_.lastUpdate > *metrics_.firstUpdate) {
         const double intervalSeconds =
-            std::chrono::duration<double>(*lastDmaBufUpdate_ - *firstDmaBufUpdate_).count();
+            std::chrono::duration<double>(*metrics_.lastUpdate - *metrics_.firstUpdate).count();
         qInfo() << "DMA-BUF update rate:"
-                << static_cast<double>(dmaBufUpdateCalls_ - 1) / intervalSeconds << "Hz over"
+                << static_cast<double>(metrics_.updateCalls - 1) / intervalSeconds << "Hz over"
                 << intervalSeconds << "seconds";
     }
-    if (paintCpuSamples_ != 0 && submissionSamples_ != 0) {
+    if (metrics_.paintCpuSamples != 0 && metrics_.submissionSamples != 0) {
         qInfo() << "DMA-BUF update mean snapshot process CPU time:"
-                << static_cast<double>(paintCpuTimeNanoseconds_) /
-                       static_cast<double>(paintCpuSamples_) / 1.0e6
+                << static_cast<double>(metrics_.paintCpuTimeNs) /
+                       static_cast<double>(metrics_.paintCpuSamples) / 1.0e6
                 << "ms; mean GPU submission:"
-                << static_cast<double>(submissionTimeNanoseconds_) /
-                       static_cast<double>(submissionSamples_) / 1.0e6
+                << static_cast<double>(metrics_.submissionTimeNs) /
+                       static_cast<double>(metrics_.submissionSamples) / 1.0e6
                 << "ms";
     }
     if (context() != nullptr && isValid()) {

@@ -84,6 +84,39 @@ class DisplayWidget final : public QOpenGLWidget {
         GLuint texture    = 0;
     };
 
+    struct DisplayMetrics {
+        std::uint64_t paintedFrames         = 0;
+        std::uint64_t paintedSoftwareFrames = 0;
+        std::uint64_t paintedDmaBufFrames   = 0;
+        std::uint64_t exportedFences        = 0;
+
+        std::uint64_t importAttempts  = 0;
+        std::uint64_t importSuccesses = 0;
+        std::uint64_t importFailures  = 0;
+
+        std::uint64_t updateCalls           = 0;
+        std::uint64_t updatesRendered       = 0;
+        std::uint64_t paintCpuTimeNs        = 0;
+        std::uint64_t paintCpuSamples       = 0;
+        std::uint64_t submissionTimeNs      = 0;
+        std::uint64_t submissionSamples     = 0;
+        std::uint64_t maxSubmissionWindowNs = 0;
+
+        std::chrono::steady_clock::time_point windowStart{};
+        std::uint64_t lastReportedUpdateCalls       = 0;
+        std::uint64_t lastReportedUpdatesRendered   = 0;
+        std::uint64_t lastReportedPaintCpuTimeNs    = 0;
+        std::uint64_t lastReportedPaintCpuSamples   = 0;
+        std::uint64_t lastReportedSubmissionTimeNs  = 0;
+        std::uint64_t lastReportedSubmissionSamples = 0;
+
+        std::array<std::uint64_t, 4> intervalBuckets{};
+        std::optional<std::chrono::steady_clock::time_point> firstUpdate;
+        std::optional<std::chrono::steady_clock::time_point> lastUpdate;
+        bool firstDmaBufFrameLogged   = false;
+        bool firstSoftwareFrameLogged = false;
+    };
+
     using ScanoutBacking = std::variant<NoBacking, SoftwareBacking, DmaBufBacking>;
 
     void setDmaBuf(UniqueFd fd, const DmaBufLayout &layout);
@@ -93,6 +126,7 @@ class DisplayWidget final : public QOpenGLWidget {
                         std::uint32_t format, wire::Bytes data);
     void defineCursor(int width, int height, int hotX, int hotY, wire::Bytes data);
     UniqueFd consumeDmaBufUpdate(const FrameDamage &damage);
+    UniqueFd consumeDmaBufUpdateOnGuiThread(const FrameDamage &damage);
     bool drawTexture(GLuint texture, bool y0Top);
     void reportDmaBufPerformance();
     void showScanoutError(const QString &message);
@@ -115,7 +149,14 @@ class DisplayWidget final : public QOpenGLWidget {
     QemuDbusClient *qemuClient_ = nullptr;
     PtpInput *ptpInput_         = nullptr;
     bool pointerInside_         = false;
-    QOpenGLFunctions *gl_       = nullptr;
+    PressedKeySet pressedKeys_;
+    std::uint32_t pressedMouseButtons_ = 0;
+    QPoint touchpadWheelRemainder_;
+    double mouseScrollGain_ = 1.0;
+    std::function<void()> fullscreenToggleHandler_;
+
+    QOpenGLFunctions *gl_ = nullptr;
+    bool glReady_         = false;
     std::unique_ptr<FullscreenTextureRenderer> renderer_;
     EGLDisplay eglDisplay_                  = EGL_NO_DISPLAY;
     PFNEGLCREATEIMAGEKHRPROC createImage_   = nullptr;
@@ -124,55 +165,28 @@ class DisplayWidget final : public QOpenGLWidget {
     ImageTargetTexture imageTargetTexture_  = nullptr;
     ScanoutBacking backing_                 = NoBacking{};
     GLuint softwareTexture_                 = 0;
+
     std::map<std::uint64_t, DmaBufBacking> buffers_;
     std::uint64_t activeBuffer_ = 0;
     DmaBufSnapshot dmaBufSnapshot_;
     QSize framebufferSize_;
     FrameFence frameFence_;
     FramePresenter presenter_;
-    std::uint64_t exportedFences_     = 0;
+
     std::uint32_t guestWidth_         = 0;
     std::uint32_t guestHeight_        = 0;
     std::uint32_t lastUiWidth_        = 0;
     std::uint32_t lastUiHeight_       = 0;
     std::uint32_t lastRefreshMilliHz_ = 0;
     QMetaObject::Connection refreshChanged_;
-    PressedKeySet pressedKeys_;
-    std::uint32_t pressedMouseButtons_ = 0;
-    QPoint touchpadWheelRemainder_;
-    double mouseScrollGain_ = 1.0;
     QTimer resizeTimer_;
-    std::function<void()> fullscreenToggleHandler_;
+
     QLabel *scanoutError_ = nullptr;
     QCursor guestCursor_;
-    std::uint64_t paintedFrames_                  = 0;
-    std::uint64_t paintedSoftwareFrames_          = 0;
-    std::uint64_t paintedDmaBufFrames_            = 0;
-    std::uint64_t dmaBufImportAttempts_           = 0;
-    std::uint64_t dmaBufImportSuccesses_          = 0;
-    std::uint64_t dmaBufImportFailures_           = 0;
-    std::uint64_t dmaBufUpdateCalls_              = 0;
-    std::uint64_t dmaBufUpdatesRendered_          = 0;
-    std::uint64_t paintCpuTimeNanoseconds_        = 0;
-    std::uint64_t paintCpuSamples_                = 0;
-    std::uint64_t submissionTimeNanoseconds_      = 0;
-    std::uint64_t submissionSamples_              = 0;
-    std::uint64_t maxSubmissionWindowNanoseconds_ = 0;
-    std::chrono::steady_clock::time_point dmaBufMetricsWindowStart_;
-    std::uint64_t lastReportedDmaBufUpdateCalls_         = 0;
-    std::uint64_t lastReportedDmaBufUpdatesRendered_     = 0;
-    std::uint64_t lastReportedPaintCpuTimeNanoseconds_   = 0;
-    std::uint64_t lastReportedPaintCpuSamples_           = 0;
-    std::uint64_t lastReportedSubmissionTimeNanoseconds_ = 0;
-    std::uint64_t lastReportedSubmissionSamples_         = 0;
-    std::array<std::uint64_t, 4> dmaBufIntervalBuckets_{};
-    std::optional<std::chrono::steady_clock::time_point> firstDmaBufUpdate_;
-    std::optional<std::chrono::steady_clock::time_point> lastDmaBufUpdate_;
-    bool firstDmaBufFrameLogged_   = false;
-    bool firstSoftwareFrameLogged_ = false;
-    bool hasGuestCursor_           = false;
-    bool guestCursorVisible_       = true;
-    bool glReady_                  = false;
+    bool hasGuestCursor_     = false;
+    bool guestCursorVisible_ = true;
+
+    DisplayMetrics metrics_;
 };
 
 } // namespace vqt

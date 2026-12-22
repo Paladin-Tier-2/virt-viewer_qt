@@ -109,9 +109,10 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
         throw std::runtime_error("PTP config file not found: " + path.toStdString());
     }
     const QSettings settings(path, QSettings::IniFormat);
-    auto config             = modelConfig(invertScroll, settings);
-    const auto nativePath   = settings.value(QStringLiteral("native/socket")).toString();
-    tcp_                    = nativePath.isEmpty();
+    auto config           = modelConfig(invertScroll, settings);
+    const auto nativePath = settings.value(QStringLiteral("native/socket")).toString();
+    tcp_                  = nativePath.isEmpty();
+
     const auto disconnected = [this] {
         reset();
         qWarning() << "PTP transport disconnected; restart the viewer to reconnect";
@@ -139,6 +140,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
         transport_ = &socket_;
         connect(&socket_, &QLocalSocket::disconnected, this, disconnected);
     }
+
     readNativeGeometry(*transport_, config);
     if (traceFrames()) {
         connect(transport_, &QIODevice::bytesWritten, this, [this](qint64 bytes) {
@@ -148,9 +150,11 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
     if (settings.status() != QSettings::NoError) {
         throw std::runtime_error("Unable to read PTP configuration");
     }
+
     model_ = ptp::PtpContactModel(config);
     qInfo() << "PTP geometry:" << config.widthMm << "x" << config.heightMm << "mm, logical maxima"
             << config.maxX << config.maxY;
+
     keepalive_.setInterval(LegacyKeepaliveMs);
     keepalive_.setTimerType(Qt::PreciseTimer);
     connect(&keepalive_, &QTimer::timeout, this,
@@ -162,6 +166,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
     inactivity_.setSingleShot(true);
     inactivity_.setInterval(LegacyInactivityTimeoutMs);
     connect(&inactivity_, &QTimer::timeout, this, [this] { cancel(); });
+
     rawKeepalive_.setSingleShot(true);
     rawKeepalive_.setTimerType(Qt::PreciseTimer);
     connect(&rawKeepalive_, &QTimer::timeout, this, [this] {
