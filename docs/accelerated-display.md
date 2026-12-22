@@ -9,6 +9,7 @@ This guide covers how you can get a paravirtualized GPU, what each piece of the 
 - [Display options](#display-options)
 - [Implementation notes](#implementation-notes)
 - [Limitations](#limitations)
+- [Rebuilding and updating the Mesa driver](#rebuilding-and-updating-the-mesa-driver)
 
 ## Pipeline overview
 
@@ -178,3 +179,33 @@ When built with Qt's QPA headers, `wayland-client`, and `presentation-time`, the
 - The DMABUF3 listener only negotiates single-plane RGB formats (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`) with implicit acquire synchronization. It rejects explicit acquire fences and cropped scanouts.
 - The display briefly shows a black frame while Windows switches resolutions or refresh rates.
 - The two `drm/virtio` damage-clip patches under [docs/patches/](patches/) (`virtgpu_plane-damage.patch` and `0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch`) are for Linux guests running damage-aware Wayland compositors. They do not apply to Windows WDDM guests.
+
+## Rebuilding and updating the Mesa driver
+
+Pinning `virtio-win-mesa` in Git only tracks the source commit; Windows keeps running its previously installed `viogpu_d3d10.dll` until you rebuild and deploy it.
+
+Once `virtio-win-mesa/build/x64` and `virtio-win-mesa/build/x86` are configured via [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md), incremental rebuilds and staging into `build/dist/` take a few seconds:
+
+```sh
+ninja -C virtio-win-mesa/build/x64 src/gallium/targets/d3d10umd/viogpu_d3d10.dll
+ninja -C virtio-win-mesa/build/x86 src/gallium/targets/d3d10umd/viogpu_d3d10.dll
+mkdir -p virtio-win-mesa/build/dist/x64 virtio-win-mesa/build/dist/x86
+cp virtio-win-mesa/build/x64/src/gallium/targets/d3d10umd/viogpu_d3d10.dll virtio-win-mesa/build/dist/x64/
+cp virtio-win-mesa/build/x86/src/gallium/targets/d3d10umd/viogpu_d3d10.dll virtio-win-mesa/build/dist/x86/
+sha256sum virtio-win-mesa/build/dist/x64/viogpu_d3d10.dll virtio-win-mesa/build/dist/x86/viogpu_d3d10.dll
+```
+
+To update an existing Windows guest:
+
+1. Copy the staged `x64` and `x86` DLLs into your Yttrium driver package (keeping the validated `viogpu3d.sys`), bump `DriverVer` in `viogpu3d.inf`, regenerate the catalog with `Inf2Cat`, and re-sign with your test certificate.
+2. In an elevated Windows terminal inside the signed package directory, run `pnputil /add-driver .\viogpu3d.inf /install` and reboot.
+3. Verify in elevated 64-bit PowerShell that `System32` (x64) and `SysWOW64` (x86) match your `sha256sum` output and are loaded by `dwm` and OneNote:
+
+```powershell
+Get-FileHash "$env:windir\System32\viogpu_d3d10.dll","$env:windir\SysWOW64\viogpu_d3d10.dll"
+Get-Process dwm,ONENOTE -ErrorAction SilentlyContinue | ForEach-Object {
+    $app = $_.Name
+    $_.Modules | Where-Object ModuleName -eq 'viogpu_d3d10.dll' |
+        ForEach-Object { "$app $((Get-FileHash $_.FileName).Hash) $($_.FileName)" }
+}
+```
