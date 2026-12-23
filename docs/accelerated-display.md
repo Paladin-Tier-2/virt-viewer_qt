@@ -175,11 +175,17 @@ When built with Qt's QPA headers, `wayland-client`, and `presentation-time`, the
 
 ## Limitations
 
-- Do not run untrusted guests with 3D acceleration enabled. QEMU treats VirtIO GPU and `virglrenderer` (`virgl_render_server`) as outside its security boundary.
-- Yttrium WDDM and the Mesa UMD are experimental, require Windows test signing (`bcdedit /set testsigning on`), and are not WHQL-signed.
-- The DMABUF3 listener only negotiates single-plane RGB formats (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`) with implicit acquire synchronization. It rejects explicit acquire fences and cropped scanouts.
-- The display briefly shows a black frame while Windows switches resolutions or refresh rates.
-- The two `drm/virtio` damage-clip patches under [docs/patches/](patches/) (`virtgpu_plane-damage.patch` and `0001-drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch`) are for Linux guests running damage-aware Wayland compositors. They do not apply to Windows WDDM guests.
+Do not use 3D acceleration with untrusted guests. VirtIO GPU and `virglrenderer` are outside QEMU's security boundary.
+
+The renderer imports the scanout as a `GL_TEXTURE_2D`. At the moment we advertise four formats (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`), with one plane per buffer. The modifiers available depend on the host EGL driver. We leave out external-only modifiers since these would require a different texture target and shader.
+
+Synchronization is implicit. To support explicit acquire fences we would first need to wait on the fence before sampling the texture. For now the listener rejects them. Cropped scanouts are not supported either.
+
+Changing the resolution in Windows results in a brief black frame. The same happens when changing only the refresh rate.
+
+Both Windows drivers are experimental and not WHQL-signed. Test signing (`bcdedit /set testsigning on`) is required.
+
+The two `drm/virtio` damage-clip patches in [docs/patches/](patches/) are for Linux guests running damage-aware Wayland compositors. Don't bother applying these for a Windows guest; Windows uses the Yttrium WDDM driver.
 
 ## Rebuilding and updating the Mesa driver
 
@@ -196,11 +202,21 @@ cp virtio-win-mesa/build/x86/src/gallium/targets/d3d10umd/viogpu_d3d10.dll virti
 sha256sum virtio-win-mesa/build/dist/x64/viogpu_d3d10.dll virtio-win-mesa/build/dist/x86/viogpu_d3d10.dll
 ```
 
-To update an existing Windows guest:
+### Updating an existing Windows guest
 
-1. Copy the staged `x64` and `x86` DLLs into your Yttrium driver package (keeping the validated `viogpu3d.sys`), bump `DriverVer` in `viogpu3d.inf`, regenerate the catalog with `Inf2Cat`, and re-sign with your test certificate.
-2. In an elevated Windows terminal inside the signed package directory, run `pnputil /add-driver .\viogpu3d.inf /install` and reboot.
-3. Verify in elevated 64-bit PowerShell that `System32` (x64) and `SysWOW64` (x86) match your `sha256sum` output and are loaded by `dwm` and OneNote:
+If only Mesa has changed there is no need to replace `viogpu3d.sys`. We need to update the two copies of `viogpu_d3d10.dll` though, otherwise 32-bit and 64-bit applications could end up using different builds.
+
+Copy the DLLs from `build/dist/x64` and `build/dist/x86` into the Yttrium driver package. Increment `DriverVer` in `viogpu3d.inf`. Since we changed the contents of the package the old catalog is no longer valid. Generate it again with `Inf2Cat` and sign it with your test certificate.
+
+From an administrator terminal in the package directory run:
+
+`pnputil /add-driver .\viogpu3d.inf /install`
+
+Reboot Windows.
+
+Check the hashes of the installed DLLs against the ones obtained on Linux (`sha256sum`). Note that `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one.
+
+Having the right files on disk isn't enough to tell us which build an application is using. Check the DLLs loaded by `dwm` and OneNote as well. Run the following from a 64-bit PowerShell with administrator privileges:
 
 ```powershell
 Get-FileHash "$env:windir\System32\viogpu_d3d10.dll","$env:windir\SysWOW64\viogpu_d3d10.dll"
