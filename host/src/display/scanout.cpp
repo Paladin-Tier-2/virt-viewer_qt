@@ -51,10 +51,16 @@ std::optional<std::uint8_t> drmBytesPerPixel(std::uint32_t fourcc) noexcept {
     case DRM_FORMAT_RGBA1010102:
     case DRM_FORMAT_BGRA1010102:
     case DRM_FORMAT_AYUV:
+#ifdef DRM_FORMAT_AVUY8888
     case DRM_FORMAT_AVUY8888:
+#endif
     case DRM_FORMAT_XYUV8888:
+#ifdef DRM_FORMAT_XVUY8888
     case DRM_FORMAT_XVUY8888:
+#endif
+#ifdef DRM_FORMAT_XVUY2101010
     case DRM_FORMAT_XVUY2101010:
+#endif
     case DRM_FORMAT_XVYU2101010:
         return 4;
     case DRM_FORMAT_YUYV:

@@ -65,7 +65,8 @@ DisplayWidget::~DisplayWidget() {
     qInfo() << "DMA-BUF updates:" << metrics_.updateCalls << "captures:" << metrics_.updatesRendered
             << "native fences:" << metrics_.exportedFences
             << "interval buckets (<4.17, 4.17-8.33, 8.33-16.67, >=16.67 ms):"
-            << metrics_.intervalBuckets;
+            << metrics_.intervalBuckets[0] << metrics_.intervalBuckets[1]
+            << metrics_.intervalBuckets[2] << metrics_.intervalBuckets[3];
     if (metrics_.firstUpdate && metrics_.lastUpdate &&
         *metrics_.lastUpdate > *metrics_.firstUpdate) {
         const double intervalSeconds =

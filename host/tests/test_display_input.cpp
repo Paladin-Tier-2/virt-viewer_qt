@@ -298,10 +298,14 @@ void testHoverRawTouchpadWithoutFocus() {
     vqt::PtpInputTestAccess::attachRawModel(ptp, geom);
 
     QWidget otherWindow;
+    otherWindow.setAttribute(Qt::WA_DontShowOnScreen);
     otherWindow.setGeometry(0, 0, 640, 480);
     otherWindow.show();
 
     vqt::DisplayWidget widget;
+    // Skip paintEvent/FBO creation under QT_QPA_PLATFORM=offscreen (crashes Qt 6.4).
+    widget.setAttribute(Qt::WA_DontShowOnScreen);
+    widget.setUpdatesEnabled(false);
     widget.setGeometry(640, 0, 640, 480);
     widget.show();
     otherWindow.activateWindow();

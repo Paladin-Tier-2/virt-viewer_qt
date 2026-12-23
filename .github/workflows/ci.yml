@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ubuntu-24-04:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config g++ python3 \
+            qt6-base-dev qt6-base-private-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libopengl-dev \
+            libglib2.0-dev libpixman-1-dev libdrm-dev libgbm-dev \
+            libwayland-dev wayland-protocols
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --target all scroll_probe wheel_probe
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

@@ -172,7 +172,8 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
 }
 
 QemuDbusClient::QemuDbusClient(GDBusConnection *listenerConnection)
-    : listenerConnection_(G_DBUS_CONNECTION(g_object_ref(listenerConnection))) {}
+    : listenerConnection_(listenerConnection ? G_DBUS_CONNECTION(g_object_ref(listenerConnection))
+                                             : nullptr) {}
 
 QemuDbusClient::~QemuDbusClient() {
     g_message("QEMU listener calls: Scanout=%" G_GUINT64_FORMAT ", Update=%" G_GUINT64_FORMAT
