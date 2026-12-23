@@ -28,6 +28,15 @@ Building requires these tools and libraries:
 
 At runtime, the viewer loads `libvirt.so.0`. Your user needs permission to open the domain graphics console and to start or resume the domain.
 
+On Ubuntu 24.04 (unaccelerated stock QEMU):
+
+```sh
+sudo apt install cmake ninja-build pkg-config g++ qt6-base-dev qt6-base-private-dev \
+  qt6-wayland libgl1-mesa-dev libegl1-mesa-dev libopengl-dev libglib2.0-dev \
+  libpixman-1-dev libdrm-dev libgbm-dev libwayland-dev wayland-protocols \
+  libvirt-daemon-system qemu-system-modules-opengl
+```
+
 See [README.md](../README.md#build-and-install) for build and install commands.
 
 ## Configure the domain
@@ -93,6 +102,15 @@ scroll_gain=1.0
 
 Use a value from `0.1` to `10`. A value of `0.5` sends one wheel step per two detents, and `2.0` sends two steps per detent. This applies to physical mouse wheels, including horizontal scroll and Ctrl+wheel. It does not change touchpad settings.
 
+Clipboard sync defaults to QEMU's private D-Bus chardev (`org.local.touchpad.0`) and stays off when the domain has no matching `<channel type='dbus'>`. To use the legacy localhost TCP channel (`127.0.0.1:47291`) or disable clipboard sync explicitly:
+
+```ini
+[clipboard]
+; dbus (default), tcp, or off
+mode=dbus
+channel=org.local.touchpad.0
+```
+
 CLI flags override saved settings for one launch:
 
 | Flag | Effect |
@@ -102,13 +120,25 @@ CLI flags override saved settings for one launch:
 | `--mouse` | Use standard mouse input |
 | `--ptp-native` | Use native USB Precision Touchpad input |
 | `--mouse-scroll-gain <value>` | Override wheel sensitivity (`0.1` to `10`) |
+| `--clipboard <mode>` | Override clipboard transport (`dbus`, `tcp`, or `off`) |
+| `--no-clipboard` | Disable clipboard sync for this launch |
 | `--help` | List all options, including PTP flags |
 
 ## Native Precision Touchpad
 
-Native touchpad input uses the built-in Windows Precision Touchpad driver. 
+Native touchpad input uses the built-in Windows Precision Touchpad driver. Note that QEMU marks `usb-ptp` unmigratable, so live migration, managed save/restore, and memory snapshots are blocked while it is attached.
 
 Build QEMU from the `qemu/` submodule (see [DEVELOPMENT.md](DEVELOPMENT.md#submodules)). Patching a different QEMU tree with [qemu-usb-ptp/README.md](https://github.com/Paladin-Tier-2/qemu-usb-ptp/blob/main/README.md) adds `usb-ptp` touchpad support only.
+
+For raw `/dev/input/event*` touchpad access without joining the `input` group (which would let any process running as your user read keyboard input), grant active-session ACL access to touchpads only. Place the rule before `73-seat-late.rules`:
+
+```sh
+sudo tee /etc/udev/rules.d/70-virt-viewer-qt-touchpad.rules <<'EOF'
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=input
+```
 
 Shut down the domain before you apply the generated XML.
 
@@ -137,19 +167,20 @@ Shut down the domain before you apply the generated XML.
 
 The optional agent in `guest/` syncs text and PNG images over virtio-serial not dependent on input devices.
 
-Before you start, confirm that the domain has a virtio-serial controller and the guest has the Windows VirtIO serial driver. We will use a local tcp connection for this.
+Before you start, confirm that the domain has a virtio-serial controller and the guest has the Windows VirtIO serial driver. By default, `virt-viewer-qt` attaches to QEMU's private D-Bus chardev and passes a Unix socketpair once at startup. No local TCP port is opened.
 
 1. Add this channel under `<devices>` in the domain XML:
 
    ```xml
-   <channel type='tcp'>
-     <source mode='bind' host='127.0.0.1' service='47291'/>
-     <protocol type='raw'/>
+   <channel type='dbus'>
+     <source channel='org.local.touchpad.0'/>
      <target type='virtio' name='org.local.touchpad.0'/>
    </channel>
    ```
 
-   Port `47291` is the host TCP port hardcoded in `bridge_client.cpp`. `org.local.touchpad.0` is the virtio-serial device name opened by `guest/GuestAgent.cs`.
+   `org.local.touchpad.0` is the virtio-serial device name opened by `guest/GuestAgent.cs`.
+
+   If your domain still uses the legacy localhost TCP channel (`127.0.0.1:47291`), enable it explicitly with `mode=tcp` under `[clipboard]` in `viewer.ini` or `--clipboard tcp`. Prefer `type='dbus'`, because localhost TCP lets any local process connect to port `47291` and read or overwrite your clipboard.
 
 2. Copy `guest/` to Windows. Open PowerShell in that directory and run:
 

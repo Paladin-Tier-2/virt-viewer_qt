@@ -24,7 +24,7 @@ Validated on Linux/Wayland (KDE Plasma / KWin) hosts with AMD RADV (Radeon 680M)
 ### Prerequisites
 
 - **Build**: initialized submodules ([DEVELOPMENT.md](DEVELOPMENT.md#submodules)), GLib 2.64+ (`gdbus-codegen` for `-display dbus`), and `virglrenderer` 1.x (SPICE is not needed).
-- **Venus runtime**: GLib 2.68+, `libvirt-qemu` with FD passing (`virDomainQemuMonitorCommandWithFiles`), `util-linux` `setpriv` (`/usr/bin/setpriv`), and `/usr/libexec/virgl_render_server`.
+- **Venus runtime**: GLib 2.68+, `libvirt-qemu` with FD passing (`virDomainQemuMonitorCommandWithFiles`), `util-linux` `setpriv` (`/usr/bin/setpriv`), and `/usr/libexec/virgl_render_server` (from the `virgl-server` package on Debian/Ubuntu). On AppArmor-enabled distros such as Ubuntu, installing QEMU under `/opt` may also require an AppArmor override for libvirt.
 
 ### 1. Build QEMU
 
@@ -175,6 +175,7 @@ When built with Qt's QPA headers, `wayland-client`, and `presentation-time`, the
 
 ## Limitations
 
+- Do not run untrusted guests with 3D acceleration enabled. QEMU treats VirtIO GPU and `virglrenderer` (`virgl_render_server`) as outside its security boundary.
 - Yttrium WDDM and the Mesa UMD are experimental, require Windows test signing (`bcdedit /set testsigning on`), and are not WHQL-signed.
 - The DMABUF3 listener only negotiates single-plane RGB formats (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`) with implicit acquire synchronization. It rejects explicit acquire fences and cropped scanouts.
 - The display briefly shows a black frame while Windows switches resolutions or refresh rates.
