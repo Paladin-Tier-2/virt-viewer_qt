@@ -31,10 +31,6 @@ void QemuDbusClient::sendMouseAbsolute(std::uint32_t x, std::uint32_t y) {
     callAsync("org.qemu.Display1.Mouse", "SetAbsPosition", g_variant_new("(uu)", x, y));
 }
 
-void QemuDbusClient::sendMouseRelative(int dx, int dy) {
-    callAsync("org.qemu.Display1.Mouse", "RelMotion", g_variant_new("(ii)", dx, dy));
-}
-
 void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
     const int dx = wheelX_.consume(x, gain, supportsScroll_);
     const int dy = wheelY_.consume(y, gain, supportsScroll_);

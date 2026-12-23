@@ -48,7 +48,6 @@ class QemuDbusClient {
     void setUIInfo(std::uint32_t width, std::uint32_t height, std::uint32_t refreshMilliHz = 0);
     void sendKey(QNumber qnumber, bool pressed);
     void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
-    void sendMouseRelative(int dx, int dy);
 
     // D-Bus capability only. The guest negotiates HID resolution separately.
     bool supportsScroll() const noexcept { return supportsScroll_; }
