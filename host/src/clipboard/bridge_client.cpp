@@ -9,6 +9,7 @@
 #include <QHostAddress>
 #include <QImage>
 #include <QImageReader>
+#include <QLocalSocket>
 #include <QMimeData>
 #include <QTcpSocket>
 
@@ -46,52 +47,134 @@ void addImageDimensions(QCryptographicHash &hash, int width, int height) {
 } // namespace
 
 BridgeClient::BridgeClient(QObject *parent)
-    : QObject(parent), socket_(new QTcpSocket(this)), clipboard_(QGuiApplication::clipboard()) {
-    socket_->setSocketOption(QAbstractSocket::LowDelayOption, 1);
-    socket_->setReadBufferSize(MaximumFrameSize);
-    reconnectTimer_.setSingleShot(true);
-    reconnectTimer_.setInterval(ReconnectIntervalMs);
+    : QObject(parent), clipboard_(QGuiApplication::clipboard()) {}
 
-    connect(&reconnectTimer_, &QTimer::timeout, this, [this] { connectToBridge(); });
-    connect(socket_, &QTcpSocket::connected, this, [this] {
-        incoming_.clear();
-        connectionFailureLogged_ = false;
+BridgeClient::~BridgeClient() {
+    if (clipboard_ != nullptr) {
+        clipboard_->disconnect(this);
+    }
+    if (localSocket_ != nullptr) {
+        localSocket_->disconnect(this);
+    }
+    if (tcpSocket_ != nullptr) {
+        tcpSocket_->disconnect(this);
+    }
+}
+
+std::unique_ptr<BridgeClient> BridgeClient::fromFd(UniqueFd fd, QObject *parent) {
+    if (!fd) {
+        return nullptr;
+    }
+
+    std::unique_ptr<BridgeClient> client(new BridgeClient(parent));
+    auto *raw         = client.get();
+    raw->localSocket_ = new QLocalSocket(raw);
+    raw->localSocket_->setReadBufferSize(MaximumFrameSize);
+    if (!raw->localSocket_->setSocketDescriptor(fd.get(), QLocalSocket::ConnectedState,
+                                                QIODevice::ReadWrite)) {
+        qWarning() << "Could not adopt QEMU D-Bus clipboard chardev:"
+                   << raw->localSocket_->errorString();
+        return nullptr;
+    }
+    (void)fd.release();
+    raw->transport_ = raw->localSocket_;
+
+    connect(raw->localSocket_, &QLocalSocket::readyRead, raw, [raw] { raw->readAvailable(); });
+    connect(raw->localSocket_, &QLocalSocket::disconnected, raw, [raw] {
+        raw->incoming_.clear();
+        qInfo() << "Disconnected from QEMU D-Bus clipboard chardev";
+    });
+    connect(raw->localSocket_, &QLocalSocket::errorOccurred, raw,
+            [raw](QLocalSocket::LocalSocketError error) {
+        if (error != QLocalSocket::PeerClosedError && !raw->connectionFailureLogged_) {
+            qWarning() << "QEMU D-Bus clipboard chardev error:" << raw->localSocket_->errorString();
+            raw->connectionFailureLogged_ = true;
+        }
+    });
+    raw->attachClipboard();
+    qInfo() << "Connected to QEMU D-Bus clipboard chardev";
+    return client;
+}
+
+std::unique_ptr<BridgeClient> BridgeClient::connectTcp(QObject *parent) {
+    std::unique_ptr<BridgeClient> client(new BridgeClient(parent));
+    auto *raw       = client.get();
+    raw->tcpSocket_ = new QTcpSocket(raw);
+    raw->transport_ = raw->tcpSocket_;
+    raw->tcpSocket_->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    raw->tcpSocket_->setReadBufferSize(MaximumFrameSize);
+    raw->reconnectTimer_.setSingleShot(true);
+    raw->reconnectTimer_.setInterval(ReconnectIntervalMs);
+
+    connect(&raw->reconnectTimer_, &QTimer::timeout, raw, [raw] { raw->connectToBridge(); });
+    connect(raw->tcpSocket_, &QTcpSocket::connected, raw, [raw] {
+        raw->incoming_.clear();
+        raw->connectionFailureLogged_ = false;
         qInfo() << "Connected to virtio-serial bridge on port" << BridgePort;
     });
-    connect(socket_, &QTcpSocket::readyRead, this, [this] { readAvailable(); });
-    connect(socket_, &QTcpSocket::disconnected, this, [this] {
-        incoming_.clear();
-        scheduleReconnect();
+    connect(raw->tcpSocket_, &QTcpSocket::readyRead, raw, [raw] { raw->readAvailable(); });
+    connect(raw->tcpSocket_, &QTcpSocket::disconnected, raw, [raw] {
+        raw->incoming_.clear();
+        raw->scheduleReconnect();
     });
-    connect(socket_, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
-        if (error != QAbstractSocket::RemoteHostClosedError && !connectionFailureLogged_) {
-            qWarning() << "Virtio-serial bridge connection failed:" << socket_->errorString();
-            connectionFailureLogged_ = true;
+    connect(raw->tcpSocket_, &QTcpSocket::errorOccurred, raw,
+            [raw](QAbstractSocket::SocketError error) {
+        if (error != QAbstractSocket::RemoteHostClosedError && !raw->connectionFailureLogged_) {
+            qWarning() << "Virtio-serial bridge connection failed:"
+                       << raw->tcpSocket_->errorString();
+            raw->connectionFailureLogged_ = true;
         }
-        if (socket_->state() == QAbstractSocket::UnconnectedState) {
-            scheduleReconnect();
+        if (raw->tcpSocket_->state() == QAbstractSocket::UnconnectedState) {
+            raw->scheduleReconnect();
         }
     });
-    connect(clipboard_, &QClipboard::dataChanged, this, [this] { clipboardChanged(); });
+    raw->attachClipboard();
+    raw->connectToBridge();
+    return client;
+}
 
-    connectToBridge();
+void BridgeClient::attachClipboard() {
+    if (clipboard_ != nullptr) {
+        connect(clipboard_, &QClipboard::dataChanged, this, [this] { clipboardChanged(); });
+    }
+}
+
+bool BridgeClient::isConnected() const {
+    if (localSocket_ != nullptr) {
+        return localSocket_->state() == QLocalSocket::ConnectedState;
+    }
+    if (tcpSocket_ != nullptr) {
+        return tcpSocket_->state() == QAbstractSocket::ConnectedState;
+    }
+    return false;
+}
+
+void BridgeClient::abortTransport() {
+    if (localSocket_ != nullptr) {
+        localSocket_->abort();
+        return;
+    }
+    if (tcpSocket_ != nullptr) {
+        tcpSocket_->abort();
+        scheduleReconnect();
+    }
 }
 
 void BridgeClient::connectToBridge() {
-    if (socket_->state() != QAbstractSocket::UnconnectedState) {
+    if (tcpSocket_ == nullptr || tcpSocket_->state() != QAbstractSocket::UnconnectedState) {
         return;
     }
-    socket_->connectToHost(QHostAddress::LocalHost, BridgePort);
+    tcpSocket_->connectToHost(QHostAddress::LocalHost, BridgePort);
 }
 
 void BridgeClient::scheduleReconnect() {
-    if (!reconnectTimer_.isActive()) {
+    if (tcpSocket_ != nullptr && !reconnectTimer_.isActive()) {
         reconnectTimer_.start();
     }
 }
 
 bool BridgeClient::sendMessage(const wire::Message &message) {
-    if (socket_->state() != QAbstractSocket::ConnectedState) {
+    if (!isConnected() || transport_ == nullptr) {
         return false;
     }
 
@@ -102,27 +185,26 @@ bool BridgeClient::sendMessage(const wire::Message &message) {
     }
 
     const auto &bytes = std::get<wire::Bytes>(encoded);
-    if (socket_->bytesToWrite() + static_cast<qint64>(bytes.size()) > MaximumQueuedBytes) {
-        qWarning() << "Bridge write queue exceeded its limit; reconnecting";
-        socket_->abort();
-        scheduleReconnect();
+    if (transport_->bytesToWrite() + static_cast<qint64>(bytes.size()) > MaximumQueuedBytes) {
+        qWarning() << "Bridge write queue exceeded its limit;"
+                   << (tcpSocket_ ? "reconnecting" : "disconnecting");
+        abortTransport();
         return false;
     }
 
-    const qint64 written = socket_->write(reinterpret_cast<const char *>(bytes.data()),
-                                          static_cast<qint64>(bytes.size()));
+    const qint64 written = transport_->write(reinterpret_cast<const char *>(bytes.data()),
+                                             static_cast<qint64>(bytes.size()));
     if (written != static_cast<qint64>(bytes.size())) {
-        qWarning() << "Could not queue a complete bridge frame:" << socket_->errorString();
-        socket_->abort();
-        scheduleReconnect();
+        qWarning() << "Could not queue a complete bridge frame:" << transport_->errorString();
+        abortTransport();
         return false;
     }
     return true;
 }
 
 void BridgeClient::readAvailable() {
-    while (socket_->bytesAvailable() > 0) {
-        const QByteArray chunk = socket_->read(ReadChunkSize);
+    while (transport_ != nullptr && transport_->bytesAvailable() > 0) {
+        const QByteArray chunk = transport_->read(ReadChunkSize);
         if (chunk.isEmpty()) {
             return;
         }
@@ -152,9 +234,8 @@ bool BridgeClient::processIncoming() {
 
         const auto &frame = std::get<wire::DecodedFrame>(decoded);
         if (!handleMessage(frame.message)) {
-            socket_->abort();
             incoming_.clear();
-            scheduleReconnect();
+            abortTransport();
             return false;
         }
         incoming_.remove(0, static_cast<qsizetype>(frame.bytesConsumed));
@@ -163,6 +244,9 @@ bool BridgeClient::processIncoming() {
 }
 
 bool BridgeClient::handleMessage(const wire::Message &message) {
+    if (clipboard_ == nullptr) {
+        return true;
+    }
     if (const auto *text = std::get_if<wire::ClipboardTextUtf8>(&message)) {
         const QByteArray bytes(text->text.data(), static_cast<qsizetype>(text->text.size()));
         lastReceivedClipboardDigest_ = digestText(bytes);
@@ -197,6 +281,9 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
 }
 
 void BridgeClient::clipboardChanged() {
+    if (clipboard_ == nullptr) {
+        return;
+    }
     const QMimeData *mimeData = clipboard_->mimeData(QClipboard::Clipboard);
     if (mimeData == nullptr) {
         lastReceivedClipboardDigest_.clear();
@@ -252,10 +339,9 @@ void BridgeClient::clipboardChanged() {
 
 void BridgeClient::protocolError(wire::FrameError error) {
     qWarning() << "Invalid guest bridge frame; error" << static_cast<int>(error)
-               << "- reconnecting";
+               << (tcpSocket_ ? "- reconnecting" : "- disconnecting");
     incoming_.clear();
-    socket_->abort();
-    scheduleReconnect();
+    abortTransport();
 }
 
 QByteArray BridgeClient::digestText(const QByteArray &text) {

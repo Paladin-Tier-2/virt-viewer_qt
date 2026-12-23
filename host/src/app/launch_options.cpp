@@ -8,6 +8,10 @@
 
 namespace vqt {
 
+namespace {
+constexpr char DefaultClipboardChannel[] = "org.local.touchpad.0";
+} // namespace
+
 LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native Qt display for a QEMU D-Bus console"));
@@ -28,10 +32,17 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
     const QCommandLineOption ptpConfigOption(QStringLiteral("ptp-config"),
                                              QStringLiteral("PTP settings INI file"),
                                              QStringLiteral("path"));
+    const QCommandLineOption clipboardOption(QStringLiteral("clipboard"),
+                                             QStringLiteral("Clipboard transport (dbus, tcp, off)"),
+                                             QStringLiteral("mode"));
+    const QCommandLineOption noClipboardOption(QStringLiteral("no-clipboard"),
+                                               QStringLiteral("Disable clipboard synchronization"));
     parser.addOption(nativePtpOption);
     parser.addOption(ptpConfigOption);
     parser.addOption(invertPtpScrollOption);
     parser.addOption(logPtpOption);
+    parser.addOption(clipboardOption);
+    parser.addOption(noClipboardOption);
     parser.addOption(domainOption);
     parser.addOption(uriOption);
     const QCommandLineOption mouseOption(QStringLiteral("mouse"),
@@ -63,6 +74,33 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
     if (!validGain || !std::isfinite(result.mouseScrollGain) || result.mouseScrollGain < 0.1 ||
         result.mouseScrollGain > 10.0) {
         throw std::invalid_argument("mouse/scroll_gain must be between 0.1 and 10");
+    }
+
+    if (parser.isSet(clipboardOption) && parser.isSet(noClipboardOption)) {
+        throw std::invalid_argument("Choose either --clipboard or --no-clipboard");
+    }
+    if (parser.isSet(noClipboardOption)) {
+        result.clipboard = ClipboardMode::Off;
+    } else {
+        const QString mode = parser.isSet(clipboardOption)
+                                 ? parser.value(clipboardOption)
+                                 : settings.value("clipboard/mode", "dbus").toString();
+        if (mode == "dbus") {
+            result.clipboard = ClipboardMode::Dbus;
+        } else if (mode == "tcp") {
+            result.clipboard = ClipboardMode::Tcp;
+        } else if (mode == "off") {
+            result.clipboard = ClipboardMode::Off;
+        } else {
+            throw std::invalid_argument("clipboard/mode must be dbus, tcp, or off");
+        }
+    }
+    result.clipboardChannel =
+        settings.value("clipboard/channel", DefaultClipboardChannel).toString();
+    if (result.clipboard == ClipboardMode::Dbus &&
+        (result.clipboardChannel.trimmed().isEmpty() ||
+         result.clipboardChannel.contains(QChar::Null))) {
+        throw std::invalid_argument("clipboard/channel must be a non-empty channel name");
     }
 
     struct Backend {

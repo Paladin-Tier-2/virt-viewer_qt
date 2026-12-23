@@ -8,6 +8,7 @@
 #include "vm/qemu_dbus.hpp"
 
 #include <QApplication>
+#include <QDebug>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QLocalServer>
@@ -47,6 +48,7 @@ int runViewerSession(QApplication &app, const LaunchOptions &options, QLocalServ
     struct Session {
         std::unique_ptr<vqt::PtpInput> ptpInput;
         std::unique_ptr<vqt::QemuDbusClient> client;
+        vqt::UniqueFd clipboardFd;
     };
 
     QPromise<Session> connection;
@@ -69,6 +71,10 @@ int runViewerSession(QApplication &app, const LaunchOptions &options, QLocalServ
                 handshakeTimeout.start(HandshakeTimeoutMs);
             }, Qt::QueuedConnection);
             pending.client = std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
+            if (options.clipboard == vqt::ClipboardMode::Dbus) {
+                pending.clipboardFd = pending.client->openChardev(
+                    options.clipboardChannel.toStdString(), cancel.get());
+            }
             pending.client->connectListener(cancel.get());
             if (pending.ptpInput) {
                 pending.ptpInput->moveToThread(app.thread());
@@ -118,7 +124,16 @@ int runViewerSession(QApplication &app, const LaunchOptions &options, QLocalServ
         display->unsetCursor();
         try {
             session = watcher.future().takeResult();
-            bridge  = std::make_unique<vqt::BridgeClient>();
+            if (options.clipboard == vqt::ClipboardMode::Dbus) {
+                if (session.clipboardFd) {
+                    bridge = vqt::BridgeClient::fromFd(std::move(session.clipboardFd));
+                } else {
+                    qInfo() << "No QEMU D-Bus chardev" << options.clipboardChannel
+                            << "found; clipboard sync disabled";
+                }
+            } else if (options.clipboard == vqt::ClipboardMode::Tcp) {
+                bridge = vqt::BridgeClient::connectTcp();
+            }
             session.client->startListening(display->listenerCallbacks());
             display->setPtpInput(session.ptpInput.get());
             display->setQemuClient(session.client.get());

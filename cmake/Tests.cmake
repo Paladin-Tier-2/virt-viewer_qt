@@ -84,5 +84,10 @@ target_link_libraries(test_display_input PRIVATE vqt_host)
 add_test(NAME display_input COMMAND test_display_input)
 set_tests_properties(display_input PROPERTIES TIMEOUT 15)
 
+add_executable(test_bridge_client host/tests/test_bridge_client.cpp)
+target_link_libraries(test_bridge_client PRIVATE vqt_host)
+add_test(NAME bridge_client COMMAND test_bridge_client)
+set_tests_properties(bridge_client PROPERTIES TIMEOUT 15)
+
 add_executable(wheel_probe EXCLUDE_FROM_ALL tools/wheel/probe.cpp)
 target_link_libraries(wheel_probe PRIVATE vqt_host)

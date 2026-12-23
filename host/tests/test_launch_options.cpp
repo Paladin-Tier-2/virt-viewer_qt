@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+using vqt::ClipboardMode;
 using vqt::Touchpad;
 
 int main(int argc, char **argv) {
@@ -34,6 +35,8 @@ int main(int argc, char **argv) {
     CHECK(defaults.domain == "win10");
     CHECK(defaults.uri == "qemu:///system");
     CHECK(defaults.touchpad == Touchpad::Mouse);
+    CHECK(defaults.clipboard == ClipboardMode::Dbus);
+    CHECK(defaults.clipboardChannel == "org.local.touchpad.0");
     CHECK(defaults.mouseScrollGain == 1.0);
 
     save("[viewer]\nuri=test:///default\ndomain=demo\ntouchpad=native\n"
@@ -75,4 +78,23 @@ int main(int argc, char **argv) {
     save("[viewer]\ntouchpad=typo\n");
     CHECK(invalid({}));
     CHECK(parse({"--ptp-native"}).touchpad == Touchpad::Native);
+
+    save("[clipboard]\nmode=tcp\nchannel=org.example.clip.0\n");
+    const auto clipTcp = parse();
+    CHECK(clipTcp.clipboard == ClipboardMode::Tcp);
+    CHECK(clipTcp.clipboardChannel == "org.example.clip.0");
+    CHECK(parse({"--clipboard", "dbus"}).clipboard == ClipboardMode::Dbus);
+    CHECK(parse({"--clipboard", "off"}).clipboard == ClipboardMode::Off);
+    CHECK(parse({"--no-clipboard"}).clipboard == ClipboardMode::Off);
+    CHECK(invalid({"--clipboard", "tcp", "--no-clipboard"}));
+    CHECK(invalid({"--clipboard", "bogus"}));
+
+    save("[clipboard]\nmode=off\n");
+    CHECK(parse().clipboard == ClipboardMode::Off);
+    save("[clipboard]\nmode=invalid\n");
+    CHECK(invalid({}));
+    CHECK(parse({"--no-clipboard"}).clipboard == ClipboardMode::Off);
+    save("[clipboard]\nmode=dbus\nchannel=   \n");
+    CHECK(invalid({}));
+    CHECK(parse({"--clipboard", "tcp"}).clipboard == ClipboardMode::Tcp);
 }
