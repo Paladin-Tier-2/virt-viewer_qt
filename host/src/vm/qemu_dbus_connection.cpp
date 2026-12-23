@@ -18,8 +18,10 @@ namespace vqt {
 namespace {
 
 constexpr int DbusCallTimeoutMs   = 5000;
+constexpr char DisplayRootPath[]  = "/org/qemu/Display1";
 constexpr char VmInterface[]      = "org.qemu.Display1.VM";
 constexpr char ConsoleInterface[] = "org.qemu.Display1.Console";
+constexpr char ChardevInterface[] = "org.qemu.Display1.Chardev";
 
 GVariant *callSync(GDBusConnection *connection, const char *objectPath, const char *interfaceName,
                    const char *methodName, GVariant *parameters, const GVariantType *replyType,
@@ -126,49 +128,142 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
         supportsScroll_ = qemu::introspectionHasMethodSignature(
             introspectionXml, "org.qemu.Display1.Mouse", "Scroll", "ii", "");
         g_message("Connected to QEMU display D-Bus console %s", consolePath_.c_str());
-
-        int sockets[2] = {-1, -1};
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-            throw std::runtime_error("socketpair(AF_UNIX) failed");
-        }
-
-        GUnixFDList *fdList = g_unix_fd_list_new();
-        const gint handle   = g_unix_fd_list_append(fdList, sockets[1], &error);
-        close(sockets[1]);
-        sockets[1] = -1;
-        if (handle < 0) {
-            close(sockets[0]);
-            g_object_unref(fdList);
-            throwGError("Adding listener FD to D-Bus FD list", error);
-        }
-
-        GUnixFDList *returnedFds = nullptr;
-        GVariant *registration   = g_dbus_connection_call_with_unix_fd_list_sync(
-            mainConnection_, nullptr, consolePath_.c_str(), ConsoleInterface, "RegisterListener",
-            g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE,
-            DbusCallTimeoutMs, fdList, &returnedFds, cancel, &error);
-        g_object_unref(fdList);
-        if (returnedFds != nullptr) {
-            g_object_unref(returnedFds);
-        }
-        if (registration == nullptr) {
-            close(sockets[0]);
-            throwGError("RegisterListener", error);
-        }
-        g_variant_unref(registration);
-
-        GSocketConnection *listenerStream = socketConnectionFromFd(sockets[0]);
-        listenerConnection_ =
-            newQemuListenerPeerClient(G_IO_STREAM(listenerStream), &error, cancel);
-        g_object_unref(listenerStream);
-        if (listenerConnection_ == nullptr) {
-            throwGError("Opening QEMU listener D-Bus connection", error);
-        }
-        g_dbus_connection_set_exit_on_close(listenerConnection_, FALSE);
     } catch (...) {
         release();
         throw;
     }
+}
+
+UniqueFd QemuDbusClient::openChardev(const std::string &name, GCancellable *cancel) {
+    if (mainConnection_ == nullptr || name.empty()) {
+        return UniqueFd{};
+    }
+
+    GError *error   = nullptr;
+    GVariant *reply = g_dbus_connection_call_sync(
+        mainConnection_, nullptr, DisplayRootPath, "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects", nullptr, G_VARIANT_TYPE("(a{oa{sa{sv}}})"), G_DBUS_CALL_FLAGS_NONE,
+        DbusCallTimeoutMs, cancel, &error);
+    if (reply == nullptr) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            throwGError("Querying QEMU D-Bus chardevs", error);
+        }
+        g_warning("Could not query QEMU D-Bus chardevs: %s",
+                  error ? error->message : "unknown GIO error");
+        g_clear_error(&error);
+        return UniqueFd{};
+    }
+
+    using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
+    VariantPtr replyOwner(reply, &g_variant_unref);
+    GVariant *objects = nullptr;
+    g_variant_get(reply, "(@a{oa{sa{sv}}})", &objects);
+    VariantPtr objectsOwner(objects, &g_variant_unref);
+
+    std::string chardevPath;
+    GVariantIter objectIter;
+    g_variant_iter_init(&objectIter, objects);
+    const gchar *objectPath = nullptr;
+    GVariant *interfaces    = nullptr;
+    while (g_variant_iter_next(&objectIter, "{&o@a{sa{sv}}}", &objectPath, &interfaces)) {
+        VariantPtr ifacesOwner(interfaces, &g_variant_unref);
+        GVariant *props =
+            g_variant_lookup_value(interfaces, ChardevInterface, G_VARIANT_TYPE("a{sv}"));
+        if (props == nullptr) {
+            continue;
+        }
+        VariantPtr propsOwner(props, &g_variant_unref);
+        const gchar *foundName = nullptr;
+        if (g_variant_lookup(props, "Name", "&s", &foundName) && foundName != nullptr &&
+            name == foundName) {
+            chardevPath = objectPath;
+            break;
+        }
+    }
+    if (chardevPath.empty()) {
+        return UniqueFd{};
+    }
+
+    int sockets[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+        throw std::runtime_error("socketpair(AF_UNIX) failed");
+    }
+    UniqueFd local(sockets[0]);
+    UniqueFd remote(sockets[1]);
+
+    GUnixFDList *fdList = g_unix_fd_list_new();
+    const gint handle   = g_unix_fd_list_append(fdList, remote.get(), &error);
+    remote.reset();
+    if (handle < 0) {
+        g_object_unref(fdList);
+        throwGError("Adding chardev FD to D-Bus FD list", error);
+    }
+
+    GUnixFDList *returnedFds = nullptr;
+    GVariant *registration   = g_dbus_connection_call_with_unix_fd_list_sync(
+        mainConnection_, nullptr, chardevPath.c_str(), ChardevInterface, "Register",
+        g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE,
+        DbusCallTimeoutMs, fdList, &returnedFds, cancel, &error);
+    g_object_unref(fdList);
+    if (returnedFds != nullptr) {
+        g_object_unref(returnedFds);
+    }
+    if (registration == nullptr) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            throwGError("Registering QEMU D-Bus chardev", error);
+        }
+        g_warning("Could not register QEMU D-Bus chardev %s: %s", name.c_str(),
+                  error ? error->message : "unknown GIO error");
+        g_clear_error(&error);
+        return UniqueFd{};
+    }
+    g_variant_unref(registration);
+    g_message("Attached QEMU D-Bus chardev %s (%s)", name.c_str(), chardevPath.c_str());
+    return local;
+}
+
+void QemuDbusClient::connectListener(GCancellable *cancel) {
+    if (listenerConnection_ != nullptr) {
+        return;
+    }
+    int sockets[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
+        throw std::runtime_error("socketpair(AF_UNIX) failed");
+    }
+
+    GError *error       = nullptr;
+    GUnixFDList *fdList = g_unix_fd_list_new();
+    const gint handle   = g_unix_fd_list_append(fdList, sockets[1], &error);
+    close(sockets[1]);
+    sockets[1] = -1;
+    if (handle < 0) {
+        close(sockets[0]);
+        g_object_unref(fdList);
+        throwGError("Adding listener FD to D-Bus FD list", error);
+    }
+
+    GUnixFDList *returnedFds = nullptr;
+    GVariant *registration   = g_dbus_connection_call_with_unix_fd_list_sync(
+        mainConnection_, nullptr, consolePath_.c_str(), ConsoleInterface, "RegisterListener",
+        g_variant_new("(h)", handle), G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE,
+        DbusCallTimeoutMs, fdList, &returnedFds, cancel, &error);
+    g_object_unref(fdList);
+    if (returnedFds != nullptr) {
+        g_object_unref(returnedFds);
+    }
+    if (registration == nullptr) {
+        close(sockets[0]);
+        throwGError("RegisterListener", error);
+    }
+    g_variant_unref(registration);
+
+    GSocketConnection *listenerStream = socketConnectionFromFd(sockets[0]);
+    listenerConnection_ = newQemuListenerPeerClient(G_IO_STREAM(listenerStream), &error, cancel);
+    g_object_unref(listenerStream);
+    if (listenerConnection_ == nullptr) {
+        throwGError("Opening QEMU listener D-Bus connection", error);
+    }
+    g_dbus_connection_set_exit_on_close(listenerConnection_, FALSE);
 }
 
 QemuDbusClient::QemuDbusClient(GDBusConnection *listenerConnection)

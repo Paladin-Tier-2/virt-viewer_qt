@@ -69,6 +69,7 @@ int runViewerSession(QApplication &app, const LaunchOptions &options, QLocalServ
                 handshakeTimeout.start(HandshakeTimeoutMs);
             }, Qt::QueuedConnection);
             pending.client = std::make_unique<vqt::QemuDbusClient>(std::move(fd), cancel.get());
+            pending.client->connectListener(cancel.get());
             if (pending.ptpInput) {
                 pending.ptpInput->moveToThread(app.thread());
             }

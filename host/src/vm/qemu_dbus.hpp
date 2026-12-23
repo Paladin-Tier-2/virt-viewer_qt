@@ -37,6 +37,10 @@ struct QemuDisplayCallbacks {
 class QemuDbusClient {
   public:
     QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel);
+    // Call openChardev() before connectListener() while QEMU's main loop is
+    // not blocked negotiating the display listener connection.
+    UniqueFd openChardev(const std::string &name, GCancellable *cancel = nullptr);
+    void connectListener(GCancellable *cancel = nullptr);
     void startListening(QemuDisplayCallbacks callbacks);
     ~QemuDbusClient();
     // Stop accepting captures; return false while a GPU read is in flight.

@@ -21,6 +21,12 @@ struct QemuDbusClientTestAccess {
         return std::unique_ptr<QemuDbusClient>(new QemuDbusClient(peer));
     }
 
+    static std::unique_ptr<QemuDbusClient> createMain(GDBusConnection *mainPeer) {
+        std::unique_ptr<QemuDbusClient> client(new QemuDbusClient(nullptr));
+        client->mainConnection_ = G_DBUS_CONNECTION(g_object_ref(mainPeer));
+        return client;
+    }
+
     static void setDimensions(QemuDbusClient &client) {
         client.scanoutWidth_  = 100;
         client.scanoutHeight_ = 100;
@@ -331,6 +337,137 @@ void testLifecycle(GDBusConnection *server, GDBusConnection *peer) {
         throw;
     }
 }
+
+void testOpenChardev() {
+    int sockets[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
+    GDBusConnection *server = nullptr;
+    GDBusConnection *client = nullptr;
+    GMainContext *serverCtx = g_main_context_new();
+    GMainLoop *serverLoop   = g_main_loop_new(serverCtx, FALSE);
+    vqt::UniqueFd registeredFd;
+
+    static constexpr char objectManagerXml[] = R"(
+      <node>
+        <interface name='org.freedesktop.DBus.ObjectManager'>
+          <method name='GetManagedObjects'>
+            <arg type='a{oa{sa{sv}}}' name='objects' direction='out'/>
+          </method>
+        </interface>
+        <interface name='org.qemu.Display1.Chardev'>
+          <method name='Register'>
+            <arg type='h' name='stream' direction='in'/>
+          </method>
+        </interface>
+      </node>)";
+    GError *nodeError                        = nullptr;
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(objectManagerXml, &nodeError);
+    CHECK(node && !nodeError);
+
+    static const GDBusInterfaceVTable objMgrVTable{
+        [](GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *method,
+           GVariant *, GDBusMethodInvocation *inv, gpointer) {
+        CHECK(g_str_equal(method, "GetManagedObjects"));
+        GVariantBuilder objects;
+        g_variant_builder_init(&objects, G_VARIANT_TYPE("a{oa{sa{sv}}}"));
+        GVariantBuilder ifaces;
+        g_variant_builder_init(&ifaces, G_VARIANT_TYPE("a{sa{sv}}"));
+        GVariantBuilder props;
+        g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&props, "{sv}", "Name", g_variant_new_string("org.local.touchpad.0"));
+        g_variant_builder_add(&ifaces, "{sa{sv}}", "org.qemu.Display1.Chardev", &props);
+        g_variant_builder_add(&objects, "{oa{sa{sv}}}", "/org/qemu/Display1/Chardev_charchannel0",
+                              &ifaces);
+        g_dbus_method_invocation_return_value(inv, g_variant_new("(a{oa{sa{sv}}})", &objects));
+    },
+        nullptr,
+        nullptr,
+        {}};
+
+    static const GDBusInterfaceVTable chardevVTable{
+        [](GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *method,
+           GVariant *params, GDBusMethodInvocation *inv, gpointer data) {
+        CHECK(g_str_equal(method, "Register"));
+        gint handle = -1;
+        g_variant_get(params, "(h)", &handle);
+        auto *fds = g_dbus_message_get_unix_fd_list(g_dbus_method_invocation_get_message(inv));
+        CHECK(fds != nullptr);
+        GError *err = nullptr;
+        auto *out   = static_cast<vqt::UniqueFd *>(data);
+        out->reset(g_unix_fd_list_get(fds, handle, &err));
+        CHECK(*out && !err);
+        g_dbus_method_invocation_return_value(inv, nullptr);
+    },
+        nullptr,
+        nullptr,
+        {}};
+
+    guint objMgrReg  = 0;
+    guint chardevReg = 0;
+    std::thread serverThread([&] {
+        g_main_context_push_thread_default(serverCtx);
+        auto *conn  = stream(sockets[1]);
+        gchar *guid = g_dbus_generate_guid();
+        server      = g_dbus_connection_new_sync(
+            G_IO_STREAM(conn), guid,
+            static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER |
+                                              G_DBUS_CONNECTION_FLAGS_DELAY_MESSAGE_PROCESSING),
+            nullptr, nullptr, nullptr);
+        g_free(guid);
+        g_object_unref(conn);
+        CHECK(server);
+        g_dbus_connection_set_exit_on_close(server, FALSE);
+        objMgrReg =
+            g_dbus_connection_register_object(server, "/org/qemu/Display1", node->interfaces[0],
+                                              &objMgrVTable, nullptr, nullptr, nullptr);
+        chardevReg = g_dbus_connection_register_object(
+            server, "/org/qemu/Display1/Chardev_charchannel0", node->interfaces[1], &chardevVTable,
+            &registeredFd, nullptr, nullptr);
+        CHECK(objMgrReg && chardevReg);
+        g_dbus_connection_start_message_processing(server);
+        g_main_loop_run(serverLoop);
+        g_dbus_connection_unregister_object(server, chardevReg);
+        g_dbus_connection_unregister_object(server, objMgrReg);
+        g_dbus_connection_close_sync(server, nullptr, nullptr);
+        g_object_unref(server);
+        g_main_context_pop_thread_default(serverCtx);
+    });
+
+    auto *clientConn = stream(sockets[0]);
+    client = g_dbus_connection_new_sync(G_IO_STREAM(clientConn), nullptr,
+                                        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT, nullptr,
+                                        nullptr, nullptr);
+    g_object_unref(clientConn);
+    CHECK(client);
+    g_dbus_connection_set_exit_on_close(client, FALSE);
+
+    {
+        auto dbusClient = vqt::QemuDbusClientTestAccess::createMain(client);
+        CHECK(!dbusClient->openChardev("org.local.nonexistent"));
+
+        auto localFd = dbusClient->openChardev("org.local.touchpad.0");
+        CHECK(localFd && registeredFd);
+
+        const char ping[] = "ping";
+        CHECK(::write(localFd.get(), ping, 4) == 4);
+        char buf[5]{};
+        CHECK(::read(registeredFd.get(), buf, 4) == 4);
+        CHECK(std::string(buf, 4) == "ping");
+
+        const char pong[] = "pong";
+        CHECK(::write(registeredFd.get(), pong, 4) == 4);
+        CHECK(::read(localFd.get(), buf, 4) == 4);
+        CHECK(std::string(buf, 4) == "pong");
+    }
+
+    g_dbus_connection_close_sync(client, nullptr, nullptr);
+    g_object_unref(client);
+    g_main_loop_quit(serverLoop);
+    serverThread.join();
+    g_main_loop_unref(serverLoop);
+    g_main_context_unref(serverCtx);
+    g_dbus_node_info_unref(node);
+}
 } // namespace
 
 int main() {
@@ -338,6 +475,7 @@ int main() {
         g_setenv("VQT_DMABUF3", "1", TRUE);
         withListener(testLifecycle);
         withListener(testPool);
+        testOpenChardev();
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
