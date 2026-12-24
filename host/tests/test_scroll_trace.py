@@ -37,6 +37,25 @@ vqt-frame 317000 0 wheel 326 1"""
         self.assertRegex(result, r"Wayland presentations\s+1\s+12.50")
         self.assertIn("2     8.00     8.00    12.50    +4.50", result)
 
+    def test_native_pan_without_wheel(self):
+        trace = """vqt-frame 1000 0 contact 0 0
+vqt-frame 1200 0 received 44 3
+vqt-frame 2000 1 arrival 0 0
+vqt-frame 2001 1 present 44 3
+vqt-frame 2500 1 compose 0 0
+vqt-frame 3000 1 swapped 0 0
+vqt-frame 5000 0 contact 0 0
+vqt-frame 6000 2 arrival 0 0
+vqt-frame 9000 0 contact 0 0
+vqt-frame 10000 1 presented 4000 4166
+vqt-frame 14000 2 presented 12333 4166
+vqt-frame 15000 0 keepalive 0 0"""
+        result = summary(trace)
+        self.assertRegex(result, r"received to arrival\s+1\s+0.80")
+        self.assertRegex(result, r"PTP contact writes\s+2\s+4.00")
+        self.assertRegex(result, r"compose to swapped\s+1\s+0.50")
+        self.assertRegex(result, r"Wayland presentations\s+1\s+8.33")
+
     def test_no_timing(self):
         result = summary("\n".join(f"vqt-frame {i} 0 wheel 0 1" for i in range(3)))
         self.assertIn("No comparable monotonic presentation timestamps", result)

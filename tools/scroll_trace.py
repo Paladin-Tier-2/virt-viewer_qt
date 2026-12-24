@@ -19,28 +19,34 @@ def report(label, values):
 def analyze(lines):
     events = defaultdict(list)
     frames = defaultdict(dict)
+    received = {}
     for line in lines:
         if not line.startswith("vqt-frame "):
             continue
         _, t, frame, kind, value, extra = line.split()
         record = int(t), int(value), int(extra)
         events[kind].append(record)
+        if kind == "received":
+            received[record[1:]] = record
+        if kind == "present" and record[1:] in received:
+            frames[frame]["received"] = received.pop(record[1:])
         if frame != "0":
             frames[frame][kind] = record
 
-    if not events["wheel"]:
-        print("No wheel events recorded.")
+    # Keep input types separate for delivery statistics. Combine timestamps
+    # only for selecting active windows, excluding synthetic PTP keepalives.
+    wheel = [(t, stamp) for t, stamp, delta in events["wheel"] if delta]
+    activity = [t for t, _ in wheel]
+    activity.extend(t for kind in ("contact", "drag") for t, _, _ in events[kind])
+    if not activity:
+        print("No wheel events, contacts or drags recorded.")
         return
-    # Compare only intervals within the same continuous gesture. Include
-    # stalls within the gesture, exclude idle time and post-release inertia.
     runs = []
-    for t, stamp, delta in events["wheel"]:
-        if not delta:
-            continue
-        if not runs or t - runs[-1][-1][0] > 150000:
+    for t in sorted(activity):
+        if not runs or t - runs[-1][-1] > 150000:
             runs.append([])
-        runs[-1].append((t, stamp))
-    spans = [(r[0][0], r[-1][0]) for r in runs if len(r) >= 3]
+        runs[-1].append(t)
+    spans = [(r[0], r[-1]) for r in runs if len(r) >= 3]
     if not spans:
         print("No continuous scroll samples.")
         return
@@ -58,20 +64,15 @@ def analyze(lines):
                 t = next(it, None)
 
     print("Gaps and durations (ms)           n   median      p95      p99      max")
-    report("Wheel source timestamps", [1000 * (b[1] - a[1]) for r in runs if len(r) >= 3
-                                       for a, b in pairwise(r) if b[1] >= a[1] > 0])
-    report("Qt wheel delivery", [b[0] - a[0] for r in runs if len(r) >= 3
-                                 for a, b in pairwise(r)])
-    moves = []
-    previous = None
-    for t, x, y in events["contact"]:
-        if previous != (x, y):
-            moves.append(t)
-        previous = x, y
-    report("PTP contact changes", list(intervals(moves)))
-    for kind, title in [("written", "PTP socket writes"), ("button", "Wheel button dispatch"), ("arrival", "DMA-BUF batch arrivals"),
+    report("Wheel source timestamps", [1000 * (b[1] - a[1]) for a, b in pairwise(wheel)
+                                       if b[0] - a[0] <= 150000 and b[1] >= a[1] > 0])
+    for kind, title in [("wheel", "Qt wheel delivery"), ("wheel-send", "Wheel forwarding"),
+                        ("drag", "Pointer drags"), ("evdev-sync", "Raw touchpad sync"),
+                        ("contact", "PTP contact writes"), ("written", "PTP socket writes"),
+                        ("button", "Wheel button dispatch"), ("received", "DMABUF3 callbacks"),
+                        ("arrival", "DMA-BUF batch dispatch"),
                         ("captured", "Snapshots"), ("paint", "Qt paints"),
-                        ("swapped", "Qt swaps")]:
+                        ("compose", "Qt composition"), ("swapped", "Qt swaps")]:
         report(title, list(intervals(t for t, _, _ in events[kind])))
     active = [f for f in frames.values() if "arrival" in f and
               any(a <= f["arrival"][0] <= b for a, b in spans)]
@@ -105,9 +106,10 @@ def analyze(lines):
             swapped = f"{swap / 1000:9.2f}" if swap is not None else "        -"
             print(f"{frame:>10}{source / 1000:9.2f}{swapped}{gap / 1000:9.2f}"
                   f"{(gap - source) / 1000:+9.2f}")
-    for start, end in [("arrival", "capture"), ("capture", "captured"),
+    for start, end in [("received", "arrival"), ("arrival", "capture"), ("capture", "captured"),
                        ("captured", "reply"), ("captured", "paint"),
-                       ("paint", "swapped"), ("arrival", "presented")]:
+                       ("paint", "compose"), ("compose", "swapped"),
+                       ("swapped", "presented"), ("arrival", "presented")]:
         samples = []
         for f in active:
             if start in f and end in f:
