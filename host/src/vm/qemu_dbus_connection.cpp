@@ -125,6 +125,9 @@ QemuDbusClient::QemuDbusClient(UniqueFd graphicsFd, GCancellable *cancel) {
                                      "RegisterListener(h) and SetUIInfo(qqiiuu) methods");
         }
         uiInfoApi_      = qemu::uiInfoApi(introspectionXml);
+        if (uiInfoApi_ == qemu::UiInfoApi::Legacy)
+            g_warning("QEMU lacks UIInfo.Apply and SetUIInfo2. Only size will be sent. "
+                      "Guest refresh cannot follow the host and may revert to 60 Hz.");
         supportsScroll_ = qemu::introspectionHasMethodSignature(
             introspectionXml, "org.qemu.Display1.Mouse", "Scroll", "ii", "");
         g_message("Connected to QEMU display D-Bus console %s", consolePath_.c_str());
@@ -313,7 +316,11 @@ void QemuDbusClient::setUIInfo(std::uint32_t width, std::uint32_t height,
                                std::uint32_t refreshMilliHz) {
     // QEMU may be synchronously registering a buffer on the listener
     // connection. Do not block the GUI thread waiting on the other connection.
-    if (refreshMilliHz && uiInfoApi_ == qemu::UiInfoApi::Apply) {
+    if (!refreshMilliHz) {
+        g_warning("Refused UIInfo with an unknown refresh rate");
+        return;
+    }
+    if (uiInfoApi_ == qemu::UiInfoApi::Apply) {
         GVariantDict info;
         g_variant_dict_init(&info, nullptr);
         g_variant_dict_insert(&info, "width", "u", width);
@@ -322,7 +329,7 @@ void QemuDbusClient::setUIInfo(std::uint32_t width, std::uint32_t height,
         traceFrame(0, "ui-apply", refreshMilliHz);
         callAsync("org.qemu.Display1.UIInfo", "Apply",
                   g_variant_new("(@a{sv})", g_variant_dict_end(&info)));
-    } else if (refreshMilliHz && uiInfoApi_ == qemu::UiInfoApi::SetUIInfo2) {
+    } else if (uiInfoApi_ == qemu::UiInfoApi::SetUIInfo2) {
         traceFrame(0, "ui-info2", refreshMilliHz);
         callAsync(ConsoleInterface, "SetUIInfo2",
                   g_variant_new("(qqiiuuu)", 0, 0, 0, 0, width, height, refreshMilliHz));

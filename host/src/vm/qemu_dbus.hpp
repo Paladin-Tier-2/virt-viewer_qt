@@ -49,7 +49,7 @@ class QemuDbusClient {
     QemuDbusClient(const QemuDbusClient &)            = delete;
     QemuDbusClient &operator=(const QemuDbusClient &) = delete;
 
-    void setUIInfo(std::uint32_t width, std::uint32_t height, std::uint32_t refreshMilliHz = 0);
+    void setUIInfo(std::uint32_t width, std::uint32_t height, std::uint32_t refreshMilliHz);
     void sendKey(QNumber qnumber, bool pressed);
     void sendMouseAbsolute(std::uint32_t x, std::uint32_t y);
 

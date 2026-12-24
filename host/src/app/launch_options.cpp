@@ -1,4 +1,5 @@
 #include "app/launch_options.hpp"
+#include "display/refresh_rate.hpp"
 
 #include <QCommandLineParser>
 #include <QFileInfo>
@@ -53,6 +54,9 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
         QStringLiteral("gain"), QStringLiteral("1.0"));
     parser.addOption(mouseScrollGainOption);
     parser.process(arguments);
+    const auto refresh = qgetenv("VQT_REFRESH_HZ").trimmed();
+    if (!refresh.isEmpty() && refresh != "auto" && !refreshMilliHz(refresh, 0))
+        throw std::invalid_argument("VQT_REFRESH_HZ must be auto or a supported rate (60-240 Hz)");
 
     const QFileInfo file(path);
     if (file.exists() && (!file.isFile() || !file.isReadable())) {

@@ -55,6 +55,7 @@ class DisplayWidget final : public QOpenGLWidget {
   protected:
     void initializeGL() override;
     void paintGL() override;
+    void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
@@ -178,6 +179,7 @@ class DisplayWidget final : public QOpenGLWidget {
     std::uint32_t lastUiWidth_        = 0;
     std::uint32_t lastUiHeight_       = 0;
     std::uint32_t lastRefreshMilliHz_ = 0;
+    QMetaObject::Connection screenChanged_;
     QMetaObject::Connection refreshChanged_;
     QTimer resizeTimer_;
 

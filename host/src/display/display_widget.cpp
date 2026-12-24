@@ -1,5 +1,6 @@
 #include "display/display_widget.hpp"
 #include "display/fullscreen_texture_renderer.hpp"
+#include "display/refresh_rate.hpp"
 
 #include <QDebug>
 #include <QLabel>
@@ -7,6 +8,7 @@
 #include <QPixmap>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -18,8 +20,6 @@ namespace vqt {
 namespace {
 constexpr int ResizeDebounceMs  = 300;
 constexpr int MinGuestDimension = 64;
-constexpr double MinRefreshHz   = 1.0;
-constexpr double MaxRefreshHz   = 1000.0;
 } // namespace
 
 DisplayWidget::DisplayWidget(QWidget *parent)
@@ -160,6 +160,22 @@ void DisplayWidget::clearScanoutError() {
     scanoutError_->hide();
 }
 
+void DisplayWidget::showEvent(QShowEvent *event) {
+    QOpenGLWidget::showEvent(event);
+    auto trackScreen = [this](QScreen *screen) {
+        QObject::disconnect(refreshChanged_);
+        if (screen)
+            refreshChanged_ = connect(screen, &QScreen::refreshRateChanged, this,
+                                      &DisplayWidget::scheduleResize);
+        scheduleResize();
+    };
+    QObject::disconnect(screenChanged_);
+    if (auto *handle = window()->windowHandle()) {
+        screenChanged_ = connect(handle, &QWindow::screenChanged, this, trackScreen);
+        trackScreen(handle->screen());
+    }
+}
+
 void DisplayWidget::resizeEvent(QResizeEvent *event) {
     QOpenGLWidget::resizeEvent(event);
     scanoutError_->setGeometry(rect());
@@ -202,7 +218,16 @@ void DisplayWidget::scheduleResize() {
 }
 
 void DisplayWidget::submitUIInfo() {
-    if (qemuClient_ == nullptr) {
+    if (!qemuClient_ || !isVisible())
+        return;
+
+    auto *handle = window()->windowHandle();
+    auto *output = handle ? handle->screen() : nullptr;
+    const double hz = output ? output->refreshRate() : 0;
+    const auto rate = refreshMilliHz(qgetenv("VQT_REFRESH_HZ"), hz);
+    if (!rate) {
+        qCritical() << "Cannot negotiate display refresh. Waiting for a supported screen rate"
+                    << hz << "Hz or set VQT_REFRESH_HZ (60-240).";
         return;
     }
 
@@ -210,31 +235,16 @@ void DisplayWidget::submitUIInfo() {
         static_cast<std::uint32_t>(std::lround(static_cast<double>(width()) * devicePixelRatioF()));
     const auto physicalHeight = static_cast<std::uint32_t>(
         std::lround(static_cast<double>(height()) * devicePixelRatioF()));
-    const auto requested = qgetenv("VQT_REFRESH_HZ").trimmed();
-    std::uint32_t rate   = 0;
-    if (!requested.isEmpty()) {
-        double hz = requested.toDouble();
-        if (requested == "auto" && screen()) {
-            QObject::disconnect(refreshChanged_);
-            refreshChanged_ = connect(screen(), &QScreen::refreshRateChanged, this,
-                                      &DisplayWidget::scheduleResize);
-            hz              = screen()->refreshRate();
-        }
-        if (std::isfinite(hz) && hz >= MinRefreshHz && hz <= MaxRefreshHz)
-            rate = static_cast<std::uint32_t>(std::lround(hz * 1000.0));
-        else
-            qWarning() << "Ignoring invalid VQT_REFRESH_HZ" << requested;
-    }
     if (physicalWidth < MinGuestDimension || physicalHeight < MinGuestDimension ||
         (physicalWidth == lastUiWidth_ && physicalHeight == lastUiHeight_ &&
-         rate == lastRefreshMilliHz_)) {
+         *rate == lastRefreshMilliHz_)) {
         return;
     }
 
-    qemuClient_->setUIInfo(physicalWidth, physicalHeight, rate);
+    qemuClient_->setUIInfo(physicalWidth, physicalHeight, *rate);
     lastUiWidth_        = physicalWidth;
     lastUiHeight_       = physicalHeight;
-    lastRefreshMilliHz_ = rate;
+    lastRefreshMilliHz_ = *rate;
 }
 
 } // namespace vqt

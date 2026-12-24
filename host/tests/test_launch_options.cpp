@@ -1,4 +1,5 @@
 #include "app/launch_options.hpp"
+#include "display/refresh_rate.hpp"
 #include "test_support.hpp"
 
 #include <QCoreApplication>
@@ -31,6 +32,20 @@ int main(int argc, char **argv) {
         CHECK(config.write(contents) == contents.size());
     };
 
+    CHECK(vqt::refreshMilliHz({}, 239.91) == 239910);
+    CHECK(vqt::refreshMilliHz("  ", 59.94) == 59940);
+    CHECK(vqt::refreshMilliHz("auto", 144) == 144000);
+    CHECK(vqt::refreshMilliHz("auto", 240.02) == 240020);
+    CHECK(!vqt::refreshMilliHz("auto", 0));
+    CHECK(!vqt::refreshMilliHz({}, 0));
+    CHECK(!vqt::refreshMilliHz({}, 360));
+    CHECK(vqt::refreshMilliHz("120", 240) == 120000);
+    CHECK(vqt::refreshMilliHz("240", 0) == 240000);
+    for (auto bad : {"0", "-1", "nan", "wrong", "30", "241"}) {
+        qputenv("VQT_REFRESH_HZ", bad);
+        CHECK(invalid({}));
+    }
+    qunsetenv("VQT_REFRESH_HZ");
     const auto defaults = parse();
     CHECK(defaults.domain == "win10");
     CHECK(defaults.uri == "qemu:///system");

@@ -126,9 +126,9 @@ When `x-venus-server-fdset` is enabled, start the VM through `virt-viewer-qt` ra
 
 ### 5. Configure refresh rate
 
-1. Set `refresh_rate` to `240000` in the domain XML above (or another rate in milliHertz matching your display).
-2. Optionally set `VQT_REFRESH_HZ=240` or `VQT_REFRESH_HZ=auto` when launching `virt-viewer-qt` to negotiate the rate over D-Bus UIInfo.
-3. Inside Windows, select 240 Hz under **Settings > System > Display > Advanced display settings**.
+1. Set `refresh_rate` in the domain XML to the initial rate in milliHertz (for example, `240000`). This controls the interval before the viewer connects.
+2. Launch normally, including via Meta+O. Once visible, the viewer sends the window’s screen rate with the physical size. It follows screen and rate changes. To request a fixed rate, launch with `VQT_REFRESH_HZ=120` or `VQT_REFRESH_HZ=240`.
+3. Install the pinned Yttrium kernel driver in Windows. It offers only the negotiated timing for the current host size, so Windows cannot restore a saved 60 Hz alternative on resize. Other resolutions retain their modes. Updating the viewer alone cannot enforce this on older drivers.
 
 ## Display options
 
@@ -137,7 +137,7 @@ When `x-venus-server-fdset` is enabled, start the VM through `virt-viewer-qt` ra
 | `VQT_DMABUF3` | `1` | Set to `0` to disable DMABUF3 and force the legacy DMA-BUF listener. |
 | `VQT_DIRECT_CAPTURE` | `1` | Set to `0` to force the private FBO snapshot path even at 1:1 pixel sizes. |
 | `VQT_FRAME_PACING` | `1` | Set to `0` to paint every capture immediately, without deferring clustered partial updates. |
-| `VQT_REFRESH_HZ` | unset | Request a guest refresh rate (`1` to `1000` Hz) or `auto` to follow the current host `QScreen` refresh rate. Unset sends size-only UIInfo updates. |
+| `VQT_REFRESH_HZ` | `auto` | Unset, empty and `auto` follow the window’s screen. A numeric override must round to a Windows mode from 60 through 240 Hz. Invalid overrides stop startup. |
 | `VQT_FRAME_TRACE` | `0` | Set to `1` to emit monotonic arrival, capture, reply, and presentation trace lines on stderr (parsed by `tools/scroll_trace.py`). |
 
 ## Implementation notes
@@ -169,7 +169,7 @@ When QEMU advertises DMABUF3 (based on [Christian Hergert's prototype](https://b
 
 ### Scaling and frame pacing
 
-`virt-viewer-qt` multiplies its logical Qt size by `devicePixelRatioF()` so the guest gets physical pixel dimensions under fractional Wayland scaling. When `VQT_REFRESH_HZ` is set, it negotiates milliHertz via `UIInfo.Apply`, `SetUIInfo2`, or `SetUIInfo`.
+`virt-viewer-qt` multiplies its logical Qt size by `devicePixelRatioF()` so the guest gets physical pixel dimensions under fractional Wayland scaling. It sends milliHertz via `UIInfo.Apply` or `SetUIInfo2`. For example, 239.913 Hz becomes 239913 mHz and a 240 Hz Windows mode. If the screen rate is unavailable or unsupported, the viewer logs an error and defers the update until the screen or rate changes. Legacy QEMU only accepts size via `SetUIInfo`. The viewer warns that refresh tracking is unavailable in that case. Yttrium emits a kernel warning if missing or invalid EDID forces 60 Hz.
 
 When built with Qt's QPA headers, `wayland-client`, and `presentation-time`, the viewer reads the output refresh period from `wp_presentation` feedback. Clustered partial damage updates within one refresh wait 1 ms so they compose into one frame. Isolated and full-frame updates (and builds without presentation feedback) paint immediately.
 
