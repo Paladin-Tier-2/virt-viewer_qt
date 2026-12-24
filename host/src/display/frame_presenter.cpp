@@ -1,4 +1,5 @@
 #include "display/frame_presenter.hpp"
+#include "display/frame_overlay.hpp"
 #include "display/frame_trace.hpp"
 
 #include <QOpenGLWidget>
@@ -16,6 +17,7 @@ FramePresenter::FramePresenter(QOpenGLWidget &widget)
                          result.refresh);
               if (!firstFrame_ || result.frame < firstFrame_) return;
               if (result.discarded) return;
+              if (overlay_ && result.time) overlay_->record(result.time, result.refresh);
               if (!result.time || !result.vsync)
                   clock_ = {};
               else
@@ -44,6 +46,17 @@ FramePresenter::FramePresenter(QOpenGLWidget &widget)
         if (!composing_) return;
         traceFrame(std::exchange(composing_, 0), "swapped");
     });
+}
+
+FramePresenter::~FramePresenter() = default;
+
+void FramePresenter::toggleOverlay() {
+    if (overlay_) {
+        overlay_.reset();
+        return;
+    }
+    overlay_ = std::make_unique<FrameOverlay>(widget_);
+    overlay_->show();
 }
 
 void FramePresenter::captured(std::uint64_t id, bool partial) {
@@ -76,6 +89,7 @@ void FramePresenter::painted() {
 }
 
 void FramePresenter::reset() {
+    if (overlay_) overlay_->reset();
     timer_.stop();
     pending_ = painted_ = composing_ = firstFrame_ = 0;
     clock_                                         = {};

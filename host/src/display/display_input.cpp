@@ -36,6 +36,11 @@ std::uint32_t clampCoordinate(double coordinate, int widgetExtent, std::uint32_t
 } // namespace
 
 void DisplayWidget::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_F10 && event->modifiers() == Qt::NoModifier) {
+        if (!event->isAutoRepeat()) presenter_.toggleOverlay();
+        event->accept();
+        return;
+    }
     const bool fullscreenShortcut =
         event->key() == Qt::Key_F11 ||
         (event->key() == Qt::Key_F && event->modifiers().testFlag(Qt::ControlModifier) &&

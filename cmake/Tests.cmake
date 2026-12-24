@@ -17,6 +17,10 @@ add_executable(test_frame_clock host/tests/test_frame_clock.cpp)
 target_include_directories(test_frame_clock PRIVATE host/src)
 add_test(NAME frame_clock COMMAND test_frame_clock)
 
+add_executable(test_frame_history host/tests/test_frame_history.cpp)
+target_include_directories(test_frame_history PRIVATE host/src)
+add_test(NAME frame_history COMMAND test_frame_history)
+
 add_executable(test_launch_options host/tests/test_launch_options.cpp host/src/app/launch_options.cpp)
 target_include_directories(test_launch_options PRIVATE host/src)
 target_link_libraries(test_launch_options PRIVATE Qt6::Core)

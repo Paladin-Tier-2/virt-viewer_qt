@@ -2,6 +2,7 @@
 #include "test_support.hpp"
 #include <QApplication>
 #include <QEventLoop>
+#include <QKeyEvent>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include <algorithm>
@@ -40,6 +41,16 @@ int main(int argc, char **argv) {
     view.show();
     settle(400);
     CHECK(view.isValid());
+    auto toggle = [&](bool repeat = false) {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_F10, Qt::NoModifier, QString(), repeat);
+        QApplication::sendEvent(&view, &key);
+    };
+    CHECK(!view.findChild<QWidget *>("frameOverlay"));
+    toggle();
+    auto *hud = view.findChild<QWidget *>("frameOverlay");
+    CHECK(hud && hud->isVisible() && hud->testAttribute(Qt::WA_TransparentForMouseEvents));
+    toggle(true);
+    CHECK(view.findChild<QWidget *>("frameOverlay") == hud);
     const QSize size = view.size() * view.devicePixelRatioF();
     const int w = size.width(), h = size.height();
     std::unique_ptr<gbm_bo, decltype(&gbm_bo_destroy)> buf(
@@ -105,6 +116,9 @@ int main(int argc, char **argv) {
     check(0xff00ff00, 0xffff0000);
     capture(3, w, h);
     paint(0xff00ff00);
+    check(0xff0000ff, 0xff0000ff);
+    toggle();
+    CHECK(!view.findChild<QWidget *>("frameOverlay"));
     check(0xff0000ff, 0xff0000ff);
     view.hide();
     settle();

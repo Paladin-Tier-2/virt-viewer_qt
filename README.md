@@ -9,6 +9,8 @@ accelerated Windows guests (with experimental paravirtualized drivers), with dir
        src="https://github.com/user-attachments/assets/3aec06b9-9e06-42fe-bb62-2d7b98051593" />
 </p>
 
+Press **F10** to toggle the Wayland presentation overlay. It shows FPS, average and maximum frame time over the last 100 intervals. Orange bars mark gaps longer than 1.5 refresh periods. A pause of 500 ms starts a fresh sample on the next frame.
+
 ## Features
 
 - Hardware-accelerated Windows graphics through VirtIO GPU and Vulkan/Venus, without GPU passthrough.
