@@ -16,7 +16,7 @@
 namespace vqt {
 
 namespace {
-constexpr int ResizeDebounceMs  = 120;
+constexpr int ResizeDebounceMs  = 300;
 constexpr int MinGuestDimension = 64;
 constexpr double MinRefreshHz   = 1.0;
 constexpr double MaxRefreshHz   = 1000.0;
