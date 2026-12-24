@@ -1,4 +1,5 @@
 #include "display/frame_log.hpp"
+#include "display/frame_trace.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -25,13 +26,24 @@ FrameLog::FrameLog() {
         qWarning() << "Cannot initialize presentation log" << file.errorString();
         return;
     }
+    QFile trace(file.fileName() + ".trace");
+    if (!trace.open(QIODevice::WriteOnly | QIODevice::NewOnly,
+                    QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+        qWarning() << "Cannot create stage trace" << trace.errorString();
+        return;
+    }
     file.setAutoRemove(false);
     path_ = file.fileName();
+    frameEvents.start();
+    // Input and fence events can continue during a presentation stall.
+    QObject::connect(&timer_, &QTimer::timeout, &timer_, [this] { flush(); });
+    timer_.start(250);
     qInfo() << "Presentation log:" << path_;
 }
 
 FrameLog::~FrameLog() {
-    flush();
+    timer_.stop();
+    flush(true);
     writer_.waitForDone();
 }
 
@@ -39,19 +51,33 @@ void FrameLog::append(Presentation sample) {
     if (!path_.isEmpty()) pending_.push_back(sample);
 }
 
-void FrameLog::flush() {
-    if (pending_.empty()) return;
-    writer_.start([path = path_, samples = std::exchange(pending_, {})] {
-        QByteArray data;
-        QTextStream stream(&data, QIODevice::WriteOnly);
+static void appendBatch(const QString &path, const QByteArray &data) {
+    if (data.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append) ||
+        file.write(data) != data.size() || !file.flush())
+        qWarning() << "Cannot append frame log" << path << file.errorString();
+}
+
+void FrameLog::flush(bool stop) {
+    if (path_.isEmpty()) return;
+    auto events = frameEvents.take(stop);
+    if (events.empty() && pending_.empty()) return;
+    writer_.start([path = path_, samples = std::exchange(pending_, {}),
+                   events = std::move(events)] {
+        QByteArray csv, trace;
+        QTextStream rows(&csv, QIODevice::WriteOnly);
         for (const auto &s : samples)
-            stream << s.frame << ',' << s.time << ',' << s.refresh << ','
-                   << int(s.discarded) << ',' << int(s.vsync) << '\n';
-        stream.flush();
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Append) ||
-            file.write(data) != data.size() || !file.flush())
-            qWarning() << "Cannot append presentation log" << path << file.errorString();
+            rows << s.frame << ',' << s.time << ',' << s.refresh << ','
+                 << int(s.discarded) << ',' << int(s.vsync) << '\n';
+        rows.flush();
+        QTextStream lines(&trace, QIODevice::WriteOnly);
+        for (const auto &e : events)
+            lines << "vqt-frame " << e.time << ' ' << e.frame << ' ' << e.name
+                  << ' ' << e.value << ' ' << e.extra << '\n';
+        lines.flush();
+        appendBatch(path, csv);
+        appendBatch(path + ".trace", trace);
     });
 }
 

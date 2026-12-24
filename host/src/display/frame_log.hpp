@@ -3,6 +3,7 @@
 #include "display/presentation_feedback.hpp"
 
 #include <QThreadPool>
+#include <QTimer>
 #include <vector>
 
 namespace vqt {
@@ -14,9 +15,10 @@ class FrameLog {
     FrameLog();
     ~FrameLog();
     void append(Presentation sample);
-    void flush();
 
   private:
+    void flush(bool stop = false);
+    QTimer timer_;
     QString path_;
     std::vector<Presentation> pending_;
     QThreadPool writer_;

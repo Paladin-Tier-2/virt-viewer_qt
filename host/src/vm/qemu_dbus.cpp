@@ -282,8 +282,16 @@ void QemuDbusClient::drainRead() noexcept {
 }
 
 void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *, const gchar *,
-                                      const gchar *, const gchar *, GVariant *,
+                                      const gchar *interface, const gchar *method, GVariant *args,
                                       GDBusMethodInvocation *invocation, gpointer userData) {
+    // A previous snapshot fence can defer dispatch. Match the first callback
+    // to the eventual frame ID by buffer and serial, even across a replay.
+    if (traceFrames() && g_str_equal(interface, DmaBuf3Interface) && g_str_equal(method, "Present")) {
+        guint64 buffer, serial;
+        g_variant_get_child(args, 0, "t", &buffer);
+        g_variant_get_child(args, 1, "t", &serial);
+        traceFrame(0, "received", buffer, serial);
+    }
     static_cast<QemuDbusClient *>(userData)->dispatchInvocation(invocation);
 }
 

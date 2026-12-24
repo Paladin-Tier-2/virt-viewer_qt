@@ -13,6 +13,8 @@ Press **F10** to toggle the Wayland presentation overlay. It shows FPS, average 
 
 Each F10 session saves presentation feedback to `~/.cache/virt-viewer-qt/frames/` (or under `$XDG_CACHE_HOME`). Subtract consecutive distinct positive `presented_us` timestamps to get frame intervals in microseconds. Discarded frames have a separate flag and no presentation timestamp.
 
+While F10 is on, a matching `.csv.trace` records input activity, DMA-BUF arrivals, snapshot submission, fence replies, Qt paint/composition/swap and Wayland feedback. Run `python3 tools/scroll_trace.py PATH.csv.trace` to compare matching frames during active input. The first timestamp on each line is the viewer’s monotonic event time in microseconds. The `presented` value is the compositor’s presentation time.
+
 ## Features
 
 - Hardware-accelerated Windows graphics through VirtIO GPU and Vulkan/Venus, without GPU passthrough.

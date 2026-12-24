@@ -83,6 +83,7 @@ void DisplayWidget::updatePtpTarget() {
 }
 
 void DisplayWidget::mouseMoveEvent(QMouseEvent *event) {
+    if (event->buttons() != Qt::NoButton) traceFrame(0, "drag", event->timestamp());
     pointerInside_ = true;
     updatePtpTarget();
     sendPointerPosition(event->position());

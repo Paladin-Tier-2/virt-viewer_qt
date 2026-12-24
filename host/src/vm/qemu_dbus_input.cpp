@@ -1,3 +1,4 @@
+#include "display/frame_trace.hpp"
 #include "input/mouse_wheel.hpp"
 #include "vm/qemu_dbus.hpp"
 
@@ -35,6 +36,7 @@ void QemuDbusClient::sendMouseWheel(int x, int y, double gain) {
     const int dx = wheelX_.consume(x, gain, supportsScroll_);
     const int dy = wheelY_.consume(y, gain, supportsScroll_);
     if (!dx && !dy) return;
+    traceFrame(0, "wheel-send", dx, dy);
 
     static const bool trace = g_getenv("VQT_WHEEL_TRACE") != nullptr;
     if (trace) {

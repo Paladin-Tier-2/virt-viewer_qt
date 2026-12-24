@@ -1,3 +1,4 @@
+#include "display/frame_trace.hpp"
 #include "test_support.hpp"
 #include "vm/dbus_peer.hpp"
 #include "vm/qemu_dbus.hpp"
@@ -505,7 +506,18 @@ int main() {
     try {
         g_setenv("VQT_DMABUF3", "1", TRUE);
         withListener(testLifecycle);
+        vqt::frameEvents.start();
         withListener(testPool);
+        const auto batch = vqt::frameEvents.take(true);
+        bool workerReply = false, callback = false;
+        for (const auto &event : batch) {
+            if (g_str_equal(event.name, "reply") && event.frame == 1 && event.value)
+                workerReply = true;
+            if (g_str_equal(event.name, "received") && event.extra)
+                callback = true;
+        }
+        CHECK(workerReply && callback);
+        CHECK(!vqt::frameEvents.enabled());
         withListener(testExitWithRead);
         testOpenChardev();
         return 0;

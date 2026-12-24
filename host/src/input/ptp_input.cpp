@@ -142,7 +142,7 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
     }
 
     readNativeGeometry(*transport_, config);
-    if (traceFrames()) {
+    if (traceToStderr()) {
         connect(transport_, &QIODevice::bytesWritten, this, [this](qint64 bytes) {
             traceFrame(0, "written", bytes, transport_->bytesToWrite());
         });
@@ -225,6 +225,7 @@ void PtpInput::onRawSync(const ptp::RawSlotSnapshot &slots) {
     if (!rawModel_) {
         return;
     }
+    if (rawTargetActive_) traceFrame(0, "evdev-sync");
     const auto frames = rawModel_->onSync(slots, rawTargetActive_, nowNs());
     if (!frames.empty()) {
         sendFrames(frames, FrameSource::Evdev);
@@ -305,7 +306,10 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame> &frames, FrameSource sou
             const char *kind    = source == FrameSource::Keepalive ? "keepalive"
                                   : contact.tipSwitch              ? "contact"
                                                                    : "lift";
-            traceFrame(0, kind, contact.x, contact.y);
+            if (frameEvents.enabled())
+                traceFrame(0, kind);
+            else
+                traceFrame(0, kind, contact.x, contact.y);
         }
     }
     if (!frames.empty()) {
