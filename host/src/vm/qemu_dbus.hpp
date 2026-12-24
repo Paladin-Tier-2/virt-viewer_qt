@@ -98,8 +98,7 @@ class QemuDbusClient {
 
     void discardQueuedUpdates(const char *error = nullptr);
     void discardOutstandingMethods(const char *error = nullptr);
-    void finishFence(bool success);
-    void completeRead(bool success);
+    void finishFence();
     void drainRead() noexcept;
     void callAsync(const char *interfaceName, const char *methodName, GVariant *parameters);
     void release() noexcept;
@@ -119,14 +118,12 @@ class QemuDbusClient {
     guint32 scanoutWidth_  = 0;
     guint32 scanoutHeight_ = 0;
     FrameDamage damage_;
-    std::uint64_t batchId_   = 0;
-    std::uint64_t captureId_ = 0;
+    std::uint64_t batchId_ = 0;
     Replies queuedUpdates_;
     guint captureSource_ = 0;
 
-    Replies pendingReplies_;
-    UniqueFd pendingFence_;
-    guint fenceSource_ = 0;
+    struct PendingRead;
+    PendingRead *pendingRead_ = nullptr;
     Replies deferredMethods_;
     bool closing_ = false;
     std::function<void()> closeReady_;

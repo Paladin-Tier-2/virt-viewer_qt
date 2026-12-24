@@ -51,10 +51,10 @@ GSocketConnection *stream(int fd) {
     return connection;
 }
 
-template <typename Predicate> void waitFor(Predicate ready) {
+template <typename Predicate> void waitFor(Predicate ready, GMainContext *context = nullptr) {
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     while (!ready() && std::chrono::steady_clock::now() < deadline) {
-        g_main_context_iteration(nullptr, FALSE);
+        g_main_context_iteration(context, FALSE);
         std::this_thread::sleep_for(1ms);
     }
     CHECK(ready());
@@ -230,7 +230,13 @@ void testPool(GDBusConnection *server, GDBusConnection *peer) {
     waitFor([&] { return missing.done && invalid.done; });
     CHECK(!missing.value && !invalid.value && frames.empty());
     try {
+        // Run QEMU's reply callback on a separate context so the viewer
+        // main loop can stay completely stopped during a simulated swap.
+        std::unique_ptr<GMainContext, decltype(&g_main_context_unref)> remote(
+            g_main_context_new(), &g_main_context_unref);
+        g_main_context_push_thread_default(remote.get());
         present(fenced, first, serial, true);
+        g_main_context_pop_thread_default(remote.get());
         waitFor([&] { return frames.size() == 1; });
         CHECK(frames[0].bufferId == first && frames[0].count == 2);
         CHECK(frames[0].x == 3 && frames[0].y == 4);
@@ -241,7 +247,9 @@ void testPool(GDBusConnection *server, GDBusConnection *peer) {
         CHECK(released.empty() && drops == 0);
         CHECK(!fenced.done && !next.done && !removed.done);
         CHECK(eventfd_write(signal.get(), 1) == 0);
-        waitFor([&] { return removed.done && released.size() == 2 && fenced.done && next.done; });
+        waitFor([&] { return fenced.done; }, remote.get());
+        CHECK(fenced.value && frames.size() == 1 && drops == 0);
+        waitFor([&] { return removed.done && released.size() == 2 && next.done; });
         CHECK(fenced.value && next.value && removed.value);
         CHECK((released == Released{{first, serial}, {first, serial + 1}}));
         CHECK(frames.size() == 2 && frames[1].full);
@@ -336,6 +344,29 @@ void testLifecycle(GDBusConnection *server, GDBusConnection *peer) {
         eventfd_write(batchSignal.get(), 1);
         throw;
     }
+}
+
+void testExitWithRead(GDBusConnection *server, GDBusConnection *peer) {
+    auto client = vqt::QemuDbusClientTestAccess::create(peer);
+    vqt::QemuDbusClientTestAccess::setDimensions(*client);
+    vqt::UniqueFd signal(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    CHECK(signal);
+    bool captured = false;
+    vqt::QemuDisplayCallbacks cb;
+    cb.updateDmaBuf = [&](const vqt::FrameDamage &) {
+        captured = true;
+        return vqt::UniqueFd(fcntl(signal.get(), F_DUPFD_CLOEXEC, 0));
+    };
+    client->startListening(std::move(cb));
+    Reply reply;
+    update(server, reply);
+    waitFor([&] { return captured; });
+    CHECK(eventfd_write(signal.get(), 1) == 0);
+    // Teardown must drain the read without needing a GUI event, then
+    // tolerate the completion callback arriving after destruction.
+    client.reset();
+    waitFor([&] { return reply.done; });
+    CHECK(reply.success);
 }
 
 void testOpenChardev() {
@@ -475,6 +506,7 @@ int main() {
         g_setenv("VQT_DMABUF3", "1", TRUE);
         withListener(testLifecycle);
         withListener(testPool);
+        withListener(testExitWithRead);
         testOpenChardev();
         return 0;
     } catch (const std::exception &error) {

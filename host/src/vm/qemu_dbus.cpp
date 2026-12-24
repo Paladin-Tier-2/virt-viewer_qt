@@ -5,10 +5,12 @@
 
 #include <cerrno>
 #include <gio/gunixfdlist.h>
-#include <glib-unix.h>
 #include <poll.h>
 
+#include <chrono>
 #include <exception>
+#include <memory>
+#include <semaphore>
 #include <stdexcept>
 #include <utility>
 
@@ -178,7 +180,7 @@ void QemuDbusClient::discardOutstandingMethods(const char *error) {
 bool QemuDbusClient::prepareClose(std::function<void()> ready) {
     closing_ = true;
     cancelCapture();
-    if (pendingFence_) {
+    if (pendingRead_) {
         closeReady_ = std::move(ready);
         return false;
     }
@@ -186,8 +188,8 @@ bool QemuDbusClient::prepareClose(std::function<void()> ready) {
     return true;
 }
 
-void QemuDbusClient::finishFence(bool success) {
-    completeRead(success);
+void QemuDbusClient::finishFence() {
+    pendingRead_ = nullptr;
     if (closing_) {
         discardOutstandingMethods();
         auto ready = std::exchange(closeReady_, std::function<void()>{});
@@ -203,60 +205,80 @@ void QemuDbusClient::finishFence(bool success) {
     for (auto *invocation : deferred) {
         dispatchInvocation(invocation);
     }
-    if (!queuedUpdates_.empty() && !captureSource_ && !pendingFence_) {
+    if (!queuedUpdates_.empty() && !captureSource_ && !pendingRead_) {
         captureUpdates();
     }
 }
 
+// QEMU holds the renderer until the method reply. Wait for the snapshot
+// fence independently of Qt composition, which can occupy the GUI thread
+// through the next swap. Only the listener context touches the client.
+struct QemuDbusClient::PendingRead {
+    QemuDbusClient *client;
+    Replies replies;
+    UniqueFd fence;
+    std::uint64_t frame;
+    std::binary_semaphore sent{0};
+
+    void reply(bool success) {
+        traceFrame(frame, "reply", success, replies.size());
+        fence.reset();
+        replyAll(replies, success ? nullptr : "DMA-BUF GPU fence failed");
+    }
+
+    static void wait(GTask *task, gpointer, gpointer data, GCancellable *) {
+        auto &read = *static_cast<PendingRead *>(data);
+        pollfd fd{read.fence.get(), POLLIN, 0};
+        int result;
+        do {
+            result = poll(&fd, 1, -1);
+        } while (result < 0 && errno == EINTR);
+        read.reply(result > 0 && fd.revents == POLLIN);
+        read.sent.release();
+        g_task_return_boolean(task, TRUE);
+    }
+};
+
 void QemuDbusClient::captureUpdates() {
     cancelCapture();
-    pendingReplies_.swap(queuedUpdates_);
+    auto read    = std::make_unique<PendingRead>();
+    read->client = this;
+    read->replies.swap(queuedUpdates_);
+    read->frame = damage_.id;
+    traceFrame(read->frame, "capture", damage_.count, damage_.full);
     try {
-        captureId_ = damage_.id;
-        traceFrame(captureId_, "capture", damage_.count, damage_.full);
-        pendingFence_ = callbacks_.updateDmaBuf(std::exchange(damage_, {}));
-        if (!pendingFence_) {
-            completeRead(true);
-            return;
-        }
-        fenceSource_ = g_unix_fd_add(pendingFence_.get(), G_IO_IN,
-                                     [](int, GIOCondition events, gpointer data) -> gboolean {
-            auto *self = static_cast<QemuDbusClient *>(data);
-            self->finishFence(events == G_IO_IN);
-            return G_SOURCE_REMOVE;
-        }, this);
+        read->fence = callbacks_.updateDmaBuf(std::exchange(damage_, {}));
     } catch (const std::exception &error) {
-        replyAll(pendingReplies_, error.what());
-        pendingReplies_.clear();
+        replyAll(read->replies, error.what());
+        return;
     }
-}
+    if (!read->fence) {
+        read->reply(true);
+        return;
+    }
 
-void QemuDbusClient::completeRead(bool success) {
-    fenceSource_ = 0;
-    traceFrame(captureId_, "reply", success, pendingReplies_.size());
-    pendingFence_.reset();
-    replyAll(pendingReplies_, success ? nullptr : "DMA-BUF GPU fence failed");
-    pendingReplies_.clear();
+    // One outstanding read per listener. Later scanout changes and close
+    // callbacks still run on the GUI thread, in their original wire order.
+    auto *task   = g_task_new(nullptr, nullptr, [](GObject *, GAsyncResult *result, gpointer) {
+        auto *read = static_cast<PendingRead *>(g_task_get_task_data(G_TASK(result)));
+        if (read->client) read->client->finishFence();
+    }, nullptr);
+    pendingRead_ = read.release();
+    g_task_set_task_data(task, pendingRead_,
+                         [](gpointer data) { delete static_cast<PendingRead *>(data); });
+    g_task_run_in_thread(task, PendingRead::wait);
+    g_object_unref(task);
 }
 
 void QemuDbusClient::drainRead() noexcept {
-    if (!fenceSource_) {
-        return;
+    if (!pendingRead_) return;
+    // The event loop may already have stopped. Disconnect the continuation
+    // and wait only for the worker, never for a GUI callback.
+    auto *read   = std::exchange(pendingRead_, nullptr);
+    read->client = nullptr;
+    while (!read->sent.try_acquire_for(std::chrono::milliseconds(FencePollTimeoutMs))) {
+        g_warning("Still waiting for the DMA-BUF GPU fence during teardown");
     }
-    g_source_remove(fenceSource_);
-    pollfd pfd{pendingFence_.get(), POLLIN, 0};
-    // Normal window close drains asynchronously. If the event loop exits
-    // unexpectedly, retain ownership until the submitted GPU read finishes.
-    for (;;) {
-        const int result = poll(&pfd, 1, FencePollTimeoutMs);
-        if (result > 0 || (result < 0 && errno != EINTR)) {
-            break;
-        }
-        if (result == 0) {
-            g_warning("Still waiting for the DMA-BUF GPU fence during teardown");
-        }
-    }
-    completeRead(pfd.revents == POLLIN);
 }
 
 void QemuDbusClient::handleMethodCall(GDBusConnection *, const gchar *, const gchar *,
@@ -290,7 +312,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName, GVariant *parameters
         g_str_has_prefix(methodName, "Scanout") || g_str_equal(methodName, "Disable");
     if (closing_) {
         // No new GPU work during close. Keep replies behind the last read.
-        if (pendingFence_) {
+        if (pendingRead_) {
             deferredMethods_.push_back(invocation);
         } else {
             replyAll({invocation}, nullptr);
@@ -298,7 +320,7 @@ void QemuDbusClient::dispatchMethod(const char *methodName, GVariant *parameters
         return;
     }
 
-    if (!deferredMethods_.empty() || ((transition || pooled) && pendingFence_)) {
+    if (!deferredMethods_.empty() || ((transition || pooled) && pendingRead_)) {
         deferredMethods_.push_back(invocation);
         return;
     }
@@ -484,7 +506,7 @@ void QemuDbusClient::handleUpdateDmaBuf(GVariant *parameters, GDBusMethodInvocat
     }
     damage_.add(x, y, width, height, scanoutWidth_, scanoutHeight_);
     queuedUpdates_.push_back(invocation);
-    if (!captureSource_ && !fenceSource_) {
+    if (!captureSource_ && !pendingRead_) {
         // Let already queued calls share one read. A virgl resource flush can
         // be a single partial rectangle and blocks the next GPU command until
         // our reply, so never wait for a timer to collect speculative damage.
