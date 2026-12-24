@@ -16,8 +16,8 @@ FramePresenter::FramePresenter(QOpenGLWidget &widget)
               traceFrame(result.frame, result.discarded ? "discarded" : "presented", result.time,
                          result.refresh);
               if (!firstFrame_ || result.frame < firstFrame_) return;
+              if (overlay_) overlay_->record(result);
               if (result.discarded) return;
-              if (overlay_ && result.time) overlay_->record(result.time, result.refresh);
               if (!result.time || !result.vsync)
                   clock_ = {};
               else

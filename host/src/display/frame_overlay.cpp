@@ -25,16 +25,21 @@ FrameOverlay::FrameOverlay(QWidget &parent) : QWidget(&parent) {
     // samples and stop entirely when the guest stops supplying frames.
     repaintTimer_.setSingleShot(true);
     repaintTimer_.setInterval(UpdateMs);
-    connect(&repaintTimer_, &QTimer::timeout, this, [this] { update(); });
+    connect(&repaintTimer_, &QTimer::timeout, this, [this] {
+        log_.flush();
+        update();
+    });
 }
 
-void FrameOverlay::record(std::int64_t timeUs, std::int64_t periodUs) {
-    history_.record(timeUs, periodUs);
+void FrameOverlay::record(Presentation sample) {
+    log_.append(sample);
+    if (!sample.discarded && sample.time) history_.record(sample.time, sample.refresh);
     if (!repaintTimer_.isActive()) repaintTimer_.start();
 }
 
 void FrameOverlay::reset() {
     repaintTimer_.stop();
+    log_.flush();
     history_.clear();
     update();
 }

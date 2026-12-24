@@ -69,6 +69,7 @@ add_library(vqt_host STATIC
     host/src/display/display_render.cpp
     host/src/display/display_dmabuf.cpp
     host/src/display/display_input.cpp
+    host/src/display/frame_log.cpp
     host/src/display/frame_overlay.cpp
     host/src/display/frame_presenter.cpp
     host/src/display/frame_fence.cpp
