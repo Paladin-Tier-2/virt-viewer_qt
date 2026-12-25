@@ -1,5 +1,17 @@
 # Project Engineering Rules
 
+## Scope discipline
+
+- A focused task does not authorize a general rewrite.
+- Modify only the files and sections directly relevant to the requested change.
+- Preserve existing documentation, wording, structure, functionality and coding style outside the task's scope.
+- Do not interpret a request to improve deployment documentation as permission to rewrite the project's README, introduction, features or motivation.
+- Do not perform unsolicited refactoring, renaming, restructuring or stylistic cleanup.
+- If an unrelated improvement is worth making, suggest it separately instead of implementing it.
+- Review the final diff and remove any unrelated changes before presenting the result.
+
+The objective is to solve the requested problem, not to leave your personal interpretation of the entire project behind.
+
 ## Architecture and organization
 
 - Maintain one canonical checkout per project.
@@ -44,6 +56,14 @@ Any necessary runtime infrastructure must be integrated into the permanent proje
 Do not bypass this contract through manually copied binaries, modified desktop entries, external experimental launchers or hardcoded temporary paths.
 
 Do not change the user's established development, installation or launch workflow without explicit approval.
+
+## Deployment acceptance criteria
+
+Use these questions to guide design, implementation and review. Before calling deployment work complete, a developer must be able to answer yes to all three using the repository alone.
+
+1. **Can I deploy a new build without AI assistance?** Document prerequisites and the path from source to a signed package. Provide one deployment command with backup, error handling and rollback.
+2. **Can I independently verify that the correct binaries are running?** Provide a separate verification command that checks installed binaries and running applications against the release manifest. A matching version alone is insufficient. Report missing evidence explicitly.
+3. **Can I understand and maintain the deployment tooling six months from now?** Explain the architecture and decisions in the guide, keep executable logic in scripts and release metadata in the manifest, and document how to test changes without touching production. No step should depend on chat history.
 
 ## Git
 
