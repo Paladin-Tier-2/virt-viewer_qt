@@ -54,4 +54,5 @@ And ofc to the QEMU, Mesa, virglrenderer, and VirtIO-Win contributors.
 - [docs/SETUP.md](docs/SETUP.md) — dependencies, VM XML, input settings, and clipboard agent
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — graphics stack submodules, PTP sync workflow, clangd setup, and diagnostics
 - [docs/accelerated-display.md](docs/accelerated-display.md) — accelerated display architecture, Venus startup, Yttrium setup, and display options
+- [Mesa deployment](docs/accelerated-display.md#rebuilding-and-updating-the-mesa-driver) — install, verify and roll back the Windows graphics driver
 - [tools/wheel/README.md](tools/wheel/README.md) — physical mouse wheel harness and protocol notes

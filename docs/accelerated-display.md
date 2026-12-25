@@ -191,38 +191,57 @@ The two `drm/virtio` damage-clip patches in [docs/patches/](patches/) are for Li
 
 Pinning `virtio-win-mesa` in Git only tracks the source commit; Windows keeps running its previously installed `viogpu_d3d10.dll` until you rebuild and deploy it.
 
-Once `virtio-win-mesa/build/x64` and `virtio-win-mesa/build/x86` are configured via [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md), incremental rebuilds and staging into `build/dist/` take a few seconds:
-
-```sh
-ninja -C virtio-win-mesa/build/x64 src/gallium/targets/d3d10umd/viogpu_d3d10.dll
-ninja -C virtio-win-mesa/build/x86 src/gallium/targets/d3d10umd/viogpu_d3d10.dll
-mkdir -p virtio-win-mesa/build/dist/x64 virtio-win-mesa/build/dist/x86
-cp virtio-win-mesa/build/x64/src/gallium/targets/d3d10umd/viogpu_d3d10.dll virtio-win-mesa/build/dist/x64/
-cp virtio-win-mesa/build/x86/src/gallium/targets/d3d10umd/viogpu_d3d10.dll virtio-win-mesa/build/dist/x86/
-sha256sum virtio-win-mesa/build/dist/x64/viogpu_d3d10.dll virtio-win-mesa/build/dist/x86/viogpu_d3d10.dll
-```
-
 ### Updating an existing Windows guest
 
 If only Mesa has changed there is no need to replace `viogpu3d.sys`. We need to update the two copies of `viogpu_d3d10.dll` though, otherwise 32-bit and 64-bit applications could end up using different builds.
 
-Copy the DLLs from `build/dist/x64` and `build/dist/x86` into the Yttrium driver package. Increment `DriverVer` in `viogpu3d.inf`. Since we changed the contents of the package the old catalog is no longer valid. Generate it again with `Inf2Cat` and sign it with your test certificate.
+If Yttrium is already installed, start Windows, save your work and close the viewer. Leave the VM running. From the repository root, run
 
-From an administrator terminal in the package directory run:
+```sh
+python3 scripts/deploy-mesa.py deploy
+```
 
-`pnputil /add-driver .\viogpu3d.inf /install`
+[deploy-mesa.py](../scripts/deploy-mesa.py) checks the selected package, exports the current driver, installs the update, restarts Windows and verifies the binaries. If the version already matches, it checks the files without reinstalling. For a first install, see [Setup](#setup).
 
-Reboot Windows.
+### Deployment prerequisites
 
-Check the hashes of the installed DLLs against the ones obtained on Linux (`sha256sum`). Note that `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one.
+- **Linux** needs Python 3.11+, Git, `pgrep`, libvirt Python bindings and permission to use the QEMU guest agent.
+- **Windows** needs the x64 guest agent, Windows PowerShell, PnPUtil and test signing enabled. Disconnect all display clients before changing a driver. A live driver switch can crash QEMU while a viewer holds a display listener.
+- **Target** settings go in the untracked `drivers/local.toml`. Set `uri` to the libvirt connection URI, `domain` to the guest name, `uuid` to its independently confirmed UUID and `artifacts` to a host directory outside the checkout. All four values are TOML strings. Use `--target PATH` for another guest.
+- **Release** files live under `artifacts` at the relative paths in [manifest.toml](../drivers/manifest.toml). The public certificate accompanies the signed ZIP. Keep the private key on the signing machine.
 
-Having the right files on disk isn't enough to tell us which build an application is using. Check the DLLs loaded by `dwm` and OneNote as well. Run the following from a 64-bit PowerShell with administrator privileges:
+### Driver development
+
+![Mesa deployment from the pinned source through signing and installation in Windows](diagrams/mesa-deployment.svg)
+
+*(Source: [diagrams/mesa-deployment.excalidraw](diagrams/mesa-deployment.excalidraw))*
+
+#### 1. Build on Linux
+
+Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Commit the new Mesa revision and the parent repository’s submodule pin. Leave the current manifest in place as the base release.
+
+Run `python3 scripts/mesa_release.py`. The [build script](../scripts/mesa_release.py) checks the Mesa checkout and build directories, runs Ninja for both architectures and stages the DLLs and `build.json` in `virtio-win-mesa/build/package/`. A kernel change requires a separately signed Yttrium base.
+
+#### 2. Package on Windows
+
+Transfer the staging directory and the base ZIP to the signing machine. Install the Windows SDK and WDK tools on PATH and keep the base signing key in the local machine’s Personal store. From PowerShell, run [package-mesa.ps1](../scripts/package-mesa.ps1) with your paths.
 
 ```powershell
-Get-FileHash "$env:windir\System32\viogpu_d3d10.dll","$env:windir\SysWOW64\viogpu_d3d10.dll"
-Get-Process dwm,ONENOTE -ErrorAction SilentlyContinue | ForEach-Object {
-    $app = $_.Name
-    $_.Modules | Where-Object ModuleName -eq 'viogpu_d3d10.dll' |
-        ForEach-Object { "$app $((Get-FileHash $_.FileName).Hash) $($_.FileName)" }
-}
+.\scripts\package-mesa.ps1 -Base .\base.zip -Mesa .\package -OutputDirectory .\releases
 ```
+
+The script verifies the base and DLLs, advances the final DriverVer component, rebuilds the catalog with Inf2Cat and signs it with SignTool. Supply `-Version` to select a higher four-part version. The versioned output folder contains `driver.zip`, `signer.cer` and the generated `manifest.toml`.
+
+#### 3. Test and promote
+
+Copy the versioned folder intact under `artifacts`. Use `--manifest PATH` to select its generated manifest for `check`, then `deploy` and `verify` with the lab’s `--target PATH`. Test resizing and panning. Promote the same files by copying the generated manifest to `drivers/manifest.toml`. No hash or commit ID needs retyping.
+
+Run `python3 -m unittest discover -s tests` to test the deployment logic without a VM.
+
+### Verification and recovery
+
+Having the right files on disk isn't enough to tell us which build an application is using. Open OneNote and run `python3 scripts/deploy-mesa.py verify`. This checks the kernel and both DLLs against the manifest, including the files loaded by `dwm` and OneNote. Note that `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one. Exit 2 means OneNote verification is incomplete.
+
+To roll back, save your work, disconnect the viewer and run `python3 scripts/deploy-mesa.py rollback`. This requires the last upgrade receipt and the previous driver still staged in the Windows driver store. The script removes the recorded upgrade, checks which INF Windows selected, then restarts Windows and verifies the previous binaries.
+
+**The exported backup is for manual recovery.** If the previous package is no longer staged, use Device Manager’s **Have Disk** option with the exported INF. The guest-specific rollback receipt under `artifacts` records the export path. If an upgrade was interrupted, check the installed driver and the pending receipt before clearing it.
