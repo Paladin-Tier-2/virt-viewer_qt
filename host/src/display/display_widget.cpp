@@ -55,6 +55,11 @@ DisplayWidget::DisplayWidget(QWidget *parent)
     resizeTimer_.setSingleShot(true);
     resizeTimer_.setInterval(ResizeDebounceMs);
     connect(&resizeTimer_, &QTimer::timeout, this, &DisplayWidget::submitUIInfo);
+    pointerResampleDisabled_ =
+        QString::fromUtf8(qgetenv("VQT_POINTER_RESAMPLE")).trimmed() == QStringLiteral("0");
+    if (!pointerResampleDisabled_) {
+        pointerResampleTimer_.setCallback([this] { onPointerResampleTick(); });
+    }
 }
 
 DisplayWidget::~DisplayWidget() {
@@ -87,11 +92,13 @@ DisplayWidget::~DisplayWidget() {
     }
     if (context() != nullptr && isValid()) {
         makeCurrent();
+        presenter_.releaseGl(*gl_);
         destroyBacking();
         releasePool();
         renderer_->release();
         doneCurrent();
     } else {
+        presenter_.discardGlHandle();
         destroyBacking();
         releasePool();
     }
@@ -142,6 +149,7 @@ void DisplayWidget::setQemuClient(QemuDbusClient *client) noexcept {
     qemuClient_          = client;
     pressedMouseButtons_ = 0;
     lastUiWidth_ = lastUiHeight_ = lastRefreshMilliHz_ = 0;
+    resetPointerResampler();
     scheduleResize();
 }
 
@@ -180,6 +188,7 @@ void DisplayWidget::showEvent(QShowEvent *event) {
 void DisplayWidget::resizeEvent(QResizeEvent *event) {
     QOpenGLWidget::resizeEvent(event);
     scanoutError_->setGeometry(rect());
+    resetPointerResampler();
     scheduleResize();
 }
 
@@ -234,6 +243,7 @@ void DisplayWidget::submitUIInfo() {
     if (ptpInput_) {
         ptpInput_->setRefreshMilliHz(*rate);
     }
+    setPointerRefreshMilliHz(*rate);
 
     const auto physicalWidth =
         static_cast<std::uint32_t>(std::lround(static_cast<double>(width()) * devicePixelRatioF()));

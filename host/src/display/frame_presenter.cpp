@@ -53,10 +53,30 @@ FramePresenter::~FramePresenter() = default;
 void FramePresenter::toggleOverlay() {
     if (overlay_) {
         overlay_.reset();
+        widget_.update();
         return;
     }
     overlay_ = std::make_unique<FrameOverlay>(widget_);
-    overlay_->show();
+    widget_.update();
+}
+
+void FramePresenter::paintOverlay(QOpenGLFunctions &gl, FullscreenTextureRenderer &renderer,
+                                  const QSize &viewportPx, double dpr) {
+    if (overlay_) {
+        overlay_->paint(gl, renderer, viewportPx, dpr);
+    }
+}
+
+void FramePresenter::releaseGl(QOpenGLFunctions &gl) noexcept {
+    if (overlay_) {
+        overlay_->releaseGl(gl);
+    }
+}
+
+void FramePresenter::discardGlHandle() noexcept {
+    if (overlay_) {
+        overlay_->discardGlHandle();
+    }
 }
 
 void FramePresenter::captured(std::uint64_t id, bool partial) {

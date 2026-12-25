@@ -4,6 +4,8 @@
 #include "display/frame_fence.hpp"
 #include "display/frame_presenter.hpp"
 #include "input/keymap.hpp"
+#include "input/pointer_resampler.hpp"
+#include "input/resample_timer.hpp"
 #include "unique_fd.hpp"
 #include "vm/qemu_dbus.hpp"
 
@@ -51,6 +53,8 @@ class DisplayWidget final : public QOpenGLWidget {
     void setMouseScrollGain(double gain) noexcept { mouseScrollGain_ = gain; }
 
     void setFullscreenToggleHandler(std::function<void()> handler);
+    void setPointerRefreshMilliHz(std::uint32_t refreshMilliHz);
+    bool overlayVisible() const noexcept { return presenter_.overlayVisible(); }
 
   protected:
     void initializeGL() override;
@@ -143,6 +147,8 @@ class DisplayWidget final : public QOpenGLWidget {
     void scheduleResize();
     void submitUIInfo();
     void sendPointerPosition(const QPointF &position);
+    void onPointerResampleTick();
+    void resetPointerResampler();
     void sendWheelButton(std::uint32_t button);
     void updatePtpTarget();
     static std::optional<QImage::Format> softwareImageFormat(std::uint32_t pixmanFormat);
@@ -154,6 +160,9 @@ class DisplayWidget final : public QOpenGLWidget {
     std::uint32_t pressedMouseButtons_ = 0;
     QPoint touchpadWheelRemainder_;
     double mouseScrollGain_ = 1.0;
+    PointerResampler pointerResampler_;
+    ResampleTimer pointerResampleTimer_{this};
+    bool pointerResampleDisabled_ = false;
     std::function<void()> fullscreenToggleHandler_;
 
     QOpenGLFunctions *gl_ = nullptr;

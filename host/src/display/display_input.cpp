@@ -16,6 +16,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,12 @@
 namespace vqt {
 
 namespace {
+
+std::uint64_t steadyNowNs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
 
 std::uint32_t clampCoordinate(double coordinate, int widgetExtent, std::uint32_t guestExtent) {
     if (widgetExtent <= 0 || guestExtent == 0) {
@@ -37,7 +44,17 @@ std::uint32_t clampCoordinate(double coordinate, int widgetExtent, std::uint32_t
 
 void DisplayWidget::keyPressEvent(QKeyEvent *event) {
     if (event->key() == Qt::Key_F10 && event->modifiers() == Qt::NoModifier) {
-        if (!event->isAutoRepeat()) presenter_.toggleOverlay();
+        if (!event->isAutoRepeat()) {
+            if (!presenter_.overlayVisible() && glReady_ && dmaBufSnapshot_.inWidget()) {
+                makeCurrent();
+                if (QOpenGLContext::currentContext() == context() &&
+                    !dmaBufSnapshot_.preserveWidget(*gl_)) {
+                    dmaBufSnapshot_.reset();
+                }
+                doneCurrent();
+            }
+            presenter_.toggleOverlay();
+        }
         event->accept();
         return;
     }
@@ -85,11 +102,36 @@ void DisplayWidget::updatePtpTarget() {
     }
 }
 
+void DisplayWidget::setPointerRefreshMilliHz(std::uint32_t refreshMilliHz) {
+    const std::uint64_t periodNs =
+        pointerResampleDisabled_ ? 0 : resamplePeriodForRefreshMilliHz(refreshMilliHz);
+    pointerResampler_.setOutputPeriodNs(periodNs);
+    pointerResampleTimer_.setRunning(pointerResampler_.needsTick(), periodNs);
+}
+
+void DisplayWidget::onPointerResampleTick() {
+    if (const auto pos = pointerResampler_.onTick(steadyNowNs())) {
+        sendPointerPosition(QPointF(pos->x, pos->y));
+    }
+    pointerResampleTimer_.setRunning(pointerResampler_.needsTick(),
+                                     pointerResampler_.outputPeriodNs());
+}
+
+void DisplayWidget::resetPointerResampler() {
+    pointerResampler_.reset();
+    pointerResampleTimer_.stop();
+}
+
 void DisplayWidget::mouseMoveEvent(QMouseEvent *event) {
     if (event->buttons() != Qt::NoButton) traceFrame(0, "drag", event->timestamp());
     pointerInside_ = true;
     updatePtpTarget();
-    sendPointerPosition(event->position());
+    const auto pos = event->position();
+    if (const auto emitted = pointerResampler_.onMove(pos.x(), pos.y(), steadyNowNs())) {
+        sendPointerPosition(QPointF(emitted->x, emitted->y));
+    }
+    pointerResampleTimer_.setRunning(pointerResampler_.needsTick(),
+                                     pointerResampler_.outputPeriodNs());
     event->accept();
 }
 
@@ -97,7 +139,10 @@ void DisplayWidget::mousePressEvent(QMouseEvent *event) {
     setFocus(Qt::MouseFocusReason);
     pointerInside_ = true;
     updatePtpTarget();
-    sendPointerPosition(event->position());
+    const auto pos = event->position();
+    pointerResampler_.snap(pos.x(), pos.y(), steadyNowNs());
+    pointerResampleTimer_.stop();
+    sendPointerPosition(pos);
     std::uint32_t button = 0;
     switch (event->button()) {
     case Qt::LeftButton:
@@ -130,6 +175,12 @@ void DisplayWidget::mousePressEvent(QMouseEvent *event) {
 }
 
 void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
+    if (pointerResampler_.needsTick()) {
+        const auto pos = event->position();
+        pointerResampler_.snap(pos.x(), pos.y(), steadyNowNs());
+        pointerResampleTimer_.stop();
+        sendPointerPosition(pos);
+    }
     std::uint32_t button = 0;
     switch (event->button()) {
     case Qt::LeftButton:
@@ -164,6 +215,12 @@ void DisplayWidget::mouseReleaseEvent(QMouseEvent *event) {
 void DisplayWidget::wheelEvent(QWheelEvent *event) {
     pointerInside_ = true;
     updatePtpTarget();
+    if (pointerResampler_.needsTick()) {
+        const auto pos = event->position();
+        pointerResampler_.snap(pos.x(), pos.y(), steadyNowNs());
+        pointerResampleTimer_.stop();
+        sendPointerPosition(pos);
+    }
     if (traceFrames()) {
         const auto delta = event->pixelDelta().isNull() ? event->angleDelta() : event->pixelDelta();
         traceFrame(0, "wheel", event->timestamp(), delta.y() ? delta.y() : delta.x());
@@ -211,6 +268,7 @@ void DisplayWidget::wheelEvent(QWheelEvent *event) {
 }
 
 void DisplayWidget::focusOutEvent(QFocusEvent *event) {
+    resetPointerResampler();
     if (ptpInput_ && (!ptpInput_->hasRawTouchpad() || !pointerInside_)) {
         ptpInput_->cancel();
     }
@@ -240,6 +298,7 @@ void DisplayWidget::enterEvent(QEnterEvent *event) {
 
 void DisplayWidget::leaveEvent(QEvent *event) {
     pointerInside_ = false;
+    resetPointerResampler();
     if (ptpInput_) {
         ptpInput_->setRawTargetActive(false);
         ptpInput_->cancel();
@@ -249,6 +308,7 @@ void DisplayWidget::leaveEvent(QEvent *event) {
 
 void DisplayWidget::hideEvent(QHideEvent *event) {
     pointerInside_ = false;
+    resetPointerResampler();
     if (ptpInput_) {
         ptpInput_->setRawTargetActive(false);
         ptpInput_->cancel();

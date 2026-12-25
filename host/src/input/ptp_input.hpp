@@ -3,11 +3,10 @@
 #include "input/evdev_touchpad.hpp"
 #include "input/ptp_model.hpp"
 #include "input/raw_ptp_model.hpp"
-#include "unique_fd.hpp"
+#include "input/resample_timer.hpp"
 
 #include <QLocalSocket>
 #include <QObject>
-#include <QSocketNotifier>
 #include <QString>
 #include <QTcpSocket>
 #include <QTimer>
@@ -67,12 +66,9 @@ class PtpInput final : public QObject {
     QTimer rawKeepalive_{this};
     QTimer noPhaseEnd_{this};
     QTimer inactivity_{this};
-    UniqueFd resampleFd_;
-    QSocketNotifier *resampleNotifier_ = nullptr;
-    std::uint64_t resamplePeriodNs_    = 0;
-    std::uint64_t armedPeriodNs_       = 0;
-    bool resampleArmed_                = false;
-    bool resampleDisabled_             = false;
+    ResampleTimer resampleTimer_{this};
+    std::uint64_t resamplePeriodNs_ = 0;
+    bool resampleDisabled_          = false;
     bool logGestures_;
 };
 

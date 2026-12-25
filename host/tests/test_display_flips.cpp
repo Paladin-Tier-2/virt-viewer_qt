@@ -45,12 +45,12 @@ int main(int argc, char **argv) {
         QKeyEvent key(QEvent::KeyPress, Qt::Key_F10, Qt::NoModifier, QString(), repeat);
         QApplication::sendEvent(&view, &key);
     };
-    CHECK(!view.findChild<QWidget *>("frameOverlay"));
+    CHECK(!view.overlayVisible());
     toggle();
-    auto *hud = view.findChild<QWidget *>("frameOverlay");
-    CHECK(hud && hud->isVisible() && hud->testAttribute(Qt::WA_TransparentForMouseEvents));
+    CHECK(view.overlayVisible());
+    CHECK(!view.findChild<QWidget *>("frameOverlay"));
     toggle(true);
-    CHECK(view.findChild<QWidget *>("frameOverlay") == hud);
+    CHECK(view.overlayVisible());
     const QSize size = view.size() * view.devicePixelRatioF();
     const int w = size.width(), h = size.height();
     std::unique_ptr<gbm_bo, decltype(&gbm_bo_destroy)> buf(
@@ -92,34 +92,43 @@ int main(int argc, char **argv) {
             CHECK(poll(&f, 1, 2000) == 1 && f.revents == POLLIN);
         }
     };
-    auto check = [&](QRgb top, QRgb bottom) {
+    auto check = [&](QRgb top, QRgb bottom, bool expectHud = false) {
         settle();
         const auto image = view.grabFramebuffer();
         CHECK(image.size() == view.size() * view.devicePixelRatioF());
         auto at = [&](int x, int y) {
             return image.pixelColor(x * image.width() / 4, y * image.height() / 4).rgb();
         };
-
+        const int hudX = static_cast<int>(15 * view.devicePixelRatioF());
+        const int hudY = static_cast<int>(15 * view.devicePixelRatioF());
+        if (expectHud) {
+            CHECK(image.pixelColor(hudX, hudY).rgb() != top);
+            // Sample just outside the top-left HUD box (which sits in x < 230, y < 94).
+            CHECK(image.pixelColor(image.width() / 2 - 2, image.height() / 2 - 2).rgb() == top &&
+                  at(3, 3) == bottom);
+            return;
+        }
+        CHECK(image.pixelColor(hudX, hudY).rgb() == top);
         CHECK(at(1, 1) == top && at(3, 3) == bottom);
     };
     // Each producer write after the fence must stay invisible until the
     // next update, even if Qt repaints after a resize or expose event.
     capture(1, 1, 1);
     paint(0xff00ff00);
-    check(0xffff0000, 0xffff0000);
+    check(0xffff0000, 0xffff0000, true);
     capture(2, w / 2, h / 2);
     paint(0xff0000ff);
-    check(0xff00ff00, 0xffff0000);
+    check(0xff00ff00, 0xffff0000, true);
     view.resize(579, 397);
-    check(0xff00ff00, 0xffff0000);
+    check(0xff00ff00, 0xffff0000, true);
     view.resize(480, 320);
-    check(0xff00ff00, 0xffff0000);
+    check(0xff00ff00, 0xffff0000, true);
     capture(3, w, h);
     paint(0xff00ff00);
-    check(0xff0000ff, 0xff0000ff);
+    check(0xff0000ff, 0xff0000ff, true);
     toggle();
-    CHECK(!view.findChild<QWidget *>("frameOverlay"));
-    check(0xff0000ff, 0xff0000ff);
+    CHECK(!view.overlayVisible());
+    check(0xff0000ff, 0xff0000ff, false);
     view.hide();
     settle();
     view.show();

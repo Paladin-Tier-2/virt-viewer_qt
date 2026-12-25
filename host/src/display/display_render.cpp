@@ -33,6 +33,7 @@ void DisplayWidget::initializeGL() {
     gl_ = context()->functions();
     gl_->initializeOpenGLFunctions();
     framebufferSize_ = {};
+    presenter_.discardGlHandle();
     presenter_.reset();
     dmaBufSnapshot_.reset();
 
@@ -84,11 +85,15 @@ void DisplayWidget::paintGL() {
 
     const bool isSoftware       = std::holds_alternative<SoftwareBacking>(backing_);
     const GLuint presentTexture = isSoftware ? softwareTexture_ : dmaBufSnapshot_.texture();
+    const QSize viewportPx =
+        framebufferSize_.isEmpty() ? size() * devicePixelRatioF() : framebufferSize_;
 
     // The Qt repaint path must never sample QEMU's shared DMA-BUF.
     if (!dmaBufSnapshot_.inWidget() && !drawTexture(presentTexture, true)) {
+        presenter_.paintOverlay(*gl_, *renderer_, viewportPx, devicePixelRatioF());
         return;
     }
+    presenter_.paintOverlay(*gl_, *renderer_, viewportPx, devicePixelRatioF());
     ++metrics_.paintedFrames;
     if (isSoftware) {
         ++metrics_.paintedSoftwareFrames;
@@ -278,12 +283,15 @@ UniqueFd DisplayWidget::consumeDmaBufUpdateOnGuiThread(const FrameDamage &damage
     const std::clock_t cpuStart = std::clock();
     const QSize scanout(static_cast<int>(dma->layout.width), static_cast<int>(dma->layout.height));
     // At 1:1 physical resolution Qt's retained color buffer can itself be
-    // the snapshot. No repaint may read the DMA-BUF after the fence reply.
+    // the snapshot. Keep an offscreen snapshot while the GL HUD is active so
+    // partial damage updates never smear or double-blend the overlay.
     const bool exact = framebufferSize_ == scanout;
     const GLuint target =
-        exact && updateBehavior() == PartialUpdate ? defaultFramebufferObject() : 0;
-    const bool partial  = !dma->firstUpdate && !damage.full &&
-                          (target ? dmaBufSnapshot_.inWidget() : dmaBufSnapshot_.texture() != 0);
+        exact && updateBehavior() == PartialUpdate && !presenter_.overlayVisible()
+            ? defaultFramebufferObject()
+            : 0;
+    const bool partial = !dma->firstUpdate && !damage.full &&
+                         (dmaBufSnapshot_.inWidget() || dmaBufSnapshot_.texture() != 0);
     const bool rendered = dmaBufSnapshot_.capture(*gl_, scanout, [this, dma] {
         return drawTexture(dma->texture, dma->layout.y0Top);
     }, partial ? QRect(damage.x, damage.y, damage.width, damage.height) : QRect(), target);

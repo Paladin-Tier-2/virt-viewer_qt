@@ -3,6 +3,8 @@
 #include "display/frame_clock.hpp"
 #include "display/presentation_feedback.hpp"
 
+#include <QOpenGLFunctions>
+#include <QSize>
 #include <QTimer>
 #include <memory>
 
@@ -11,12 +13,18 @@ class QOpenGLWidget;
 namespace vqt {
 
 class FrameOverlay;
+class FullscreenTextureRenderer;
 
 class FramePresenter {
   public:
     explicit FramePresenter(QOpenGLWidget &widget);
     ~FramePresenter();
     void toggleOverlay();
+    bool overlayVisible() const noexcept { return overlay_ != nullptr; }
+    void paintOverlay(QOpenGLFunctions &gl, FullscreenTextureRenderer &renderer,
+                      const QSize &viewportPx, double dpr);
+    void releaseGl(QOpenGLFunctions &gl) noexcept;
+    void discardGlHandle() noexcept;
     void captured(std::uint64_t id, bool partial);
     void painted();
     void reset();

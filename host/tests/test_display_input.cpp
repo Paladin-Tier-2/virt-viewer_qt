@@ -45,7 +45,9 @@ struct PtpInputTestAccess {
 
     static bool rawTargetActive(const PtpInput &ptp) noexcept { return ptp.rawTargetActive_; }
 
-    static bool resampleArmed(const PtpInput &ptp) noexcept { return ptp.resampleArmed_; }
+    static bool resampleArmed(const PtpInput &ptp) noexcept {
+        return ptp.resampleTimer_.isRunning();
+    }
 
     static void injectRawSync(PtpInput &ptp, const ptp::RawSlotSnapshot &slots) {
         ptp.onRawSync(slots);
@@ -60,6 +62,7 @@ struct RecordedCall {
     std::string iface;
     std::string method;
     std::uint32_t arg;
+    std::uint32_t arg2 = 0;
 };
 
 struct MockQemuPeer {
@@ -68,6 +71,7 @@ struct MockQemuPeer {
     GDBusNodeInfo *node     = nullptr;
     guint kbdReg            = 0;
     guint mouseReg          = 0;
+    bool recordAbsPos       = false;
     std::vector<RecordedCall> calls;
 
     MockQemuPeer() {
@@ -124,7 +128,11 @@ struct MockQemuPeer {
             if (std::string(method) == "Press" || std::string(method) == "Release") {
                 guint32 value = 0;
                 g_variant_get(params, "(u)", &value);
-                self->calls.push_back({iface, method, value});
+                self->calls.push_back({iface, method, value, 0});
+            } else if (std::string(method) == "SetAbsPosition" && self->recordAbsPos) {
+                guint32 x = 0, y = 0;
+                g_variant_get(params, "(uu)", &x, &y);
+                self->calls.push_back({iface, method, x, y});
             }
             g_dbus_method_invocation_return_value(inv, nullptr);
         },
@@ -469,6 +477,66 @@ void testRawTouchpadResamplerTimerIntegration() {
     CHECK(!ptpServer.frameAt(count).contacts[0].tipSwitch);
 }
 
+void testPointerResamplerWidgetIntegration() {
+    qunsetenv("VQT_POINTER_RESAMPLE");
+    MockQemuPeer peer;
+    peer.recordAbsPos = true;
+    auto client       = vqt::QemuDbusClientTestAccess::createMainPeer(peer.client);
+
+    vqt::DisplayWidget widget;
+    widget.setAttribute(Qt::WA_DontShowOnScreen);
+    widget.setUpdatesEnabled(false);
+    widget.resize(1000, 1000);
+    widget.setQemuClient(client.get());
+    widget.setPointerRefreshMilliHz(240000);
+
+    // Send 5 mouse moves at 143 Hz (~7 ms); timerfd should emit >= 7 monotonic SetAbsPosition calls.
+    auto sendMove = [&](double x, double y) {
+        QMouseEvent ev(QEvent::MouseMove, QPointF(x, y), QPointF(x, y), Qt::NoButton, Qt::NoButton,
+                       Qt::NoModifier);
+        QApplication::sendEvent(&widget, &ev);
+    };
+    sendMove(100, 500);
+    for (int i = 1; i <= 4; ++i) {
+        const auto next = std::chrono::steady_clock::now() + 7ms;
+        while (std::chrono::steady_clock::now() < next) {
+            QCoreApplication::processEvents();
+            g_main_context_iteration(nullptr, FALSE);
+            std::this_thread::sleep_for(1ms);
+        }
+        sendMove(100 + i * 20, 500);
+    }
+    const auto settleEnd = std::chrono::steady_clock::now() + 40ms;
+    while (std::chrono::steady_clock::now() < settleEnd) {
+        QCoreApplication::processEvents();
+        g_main_context_iteration(nullptr, FALSE);
+        std::this_thread::sleep_for(1ms);
+    }
+
+    CHECK(peer.calls.size() >= 7);
+    for (std::size_t i = 1; i < peer.calls.size(); ++i) {
+        CHECK(peer.calls[i].method == "SetAbsPosition");
+        CHECK(peer.calls[i].arg >= peer.calls[i - 1].arg);
+    }
+    CHECK(peer.calls.back().arg == 180);
+
+    // Clicking mid-motion must snap to the exact click coordinate before Press.
+    peer.calls.clear();
+    sendMove(200, 500);
+    std::this_thread::sleep_for(7ms);
+    sendMove(240, 500);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(250, 500), QPointF(250, 500),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &press);
+    peer.pump(2);
+    peer.drain();
+    CHECK(peer.calls.size() == 2);
+    CHECK(peer.calls[0].method == "SetAbsPosition" && peer.calls[0].arg == 250);
+    CHECK(peer.calls[1].method == "Press" && peer.calls[1].arg == 0);
+
+    widget.setQemuClient(nullptr);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -536,5 +604,6 @@ int main(int argc, char **argv) {
     widget.setQemuClient(nullptr);
     testHoverRawTouchpadWithoutFocus();
     testRawTouchpadResamplerTimerIntegration();
+    testPointerResamplerWidgetIntegration();
     return 0;
 }

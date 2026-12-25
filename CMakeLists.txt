@@ -17,6 +17,7 @@ add_library(vqt_core STATIC
     host/src/clipboard/wire.cpp
     host/src/input/ptp_model.cpp
     host/src/input/raw_ptp_model.cpp
+    host/src/input/pointer_resampler.cpp
     host/src/input/ptp_wire.cpp
     host/src/input/keymap.cpp
     host/src/display/scanout.cpp
