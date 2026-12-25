@@ -73,6 +73,9 @@ void DisplayWidget::keyReleaseEvent(QKeyEvent *event) {
 
 void DisplayWidget::setPtpInput(PtpInput *input) {
     ptpInput_ = input;
+    if (ptpInput_ && lastRefreshMilliHz_ != 0) {
+        ptpInput_->setRefreshMilliHz(lastRefreshMilliHz_);
+    }
     updatePtpTarget();
 }
 

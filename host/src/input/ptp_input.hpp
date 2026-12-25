@@ -3,13 +3,16 @@
 #include "input/evdev_touchpad.hpp"
 #include "input/ptp_model.hpp"
 #include "input/raw_ptp_model.hpp"
+#include "unique_fd.hpp"
 
 #include <QLocalSocket>
 #include <QObject>
+#include <QSocketNotifier>
 #include <QString>
 #include <QTcpSocket>
 #include <QTimer>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 
@@ -27,6 +30,7 @@ class PtpInput final : public QObject {
     bool hasRawTouchpad() const noexcept { return rawModel_.has_value(); }
 
     void setRawTargetActive(bool active);
+    void setRefreshMilliHz(std::uint32_t refreshMilliHz);
     bool wheel(QWheelEvent *event);
     bool nativeGesture(QNativeGestureEvent *event);
     void cancel();
@@ -36,12 +40,15 @@ class PtpInput final : public QObject {
     enum class FrameSource {
         Wayland,
         Evdev,
+        Resample,
         Keepalive
     };
 
     static std::uint64_t nowNs();
     void initRawTouchpad(const ptp::ModelConfig &config);
     void onRawSync(const ptp::RawSlotSnapshot &slots);
+    void onResampleTick();
+    void updateResampleTimer();
     void sendFrames(const std::vector<ptp::Frame> &frames, FrameSource source);
     void reset();
     void finishPan();
@@ -60,6 +67,12 @@ class PtpInput final : public QObject {
     QTimer rawKeepalive_{this};
     QTimer noPhaseEnd_{this};
     QTimer inactivity_{this};
+    UniqueFd resampleFd_;
+    QSocketNotifier *resampleNotifier_ = nullptr;
+    std::uint64_t resamplePeriodNs_    = 0;
+    std::uint64_t armedPeriodNs_       = 0;
+    bool resampleArmed_                = false;
+    bool resampleDisabled_             = false;
     bool logGestures_;
 };
 

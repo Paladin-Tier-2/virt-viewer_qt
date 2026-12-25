@@ -40,9 +40,12 @@ struct QemuDbusClientTestAccess {
 struct PtpInputTestAccess {
     static void attachRawModel(PtpInput &ptp, ptp::RawPadGeometry geom) {
         ptp.rawModel_.emplace(geom);
+        ptp.rawModel_->setOutputPeriodNs(ptp.resamplePeriodNs_);
     }
 
     static bool rawTargetActive(const PtpInput &ptp) noexcept { return ptp.rawTargetActive_; }
+
+    static bool resampleArmed(const PtpInput &ptp) noexcept { return ptp.resampleArmed_; }
 
     static void injectRawSync(PtpInput &ptp, const ptp::RawSlotSnapshot &slots) {
         ptp.onRawSync(slots);
@@ -397,6 +400,75 @@ void testHoverRawTouchpadWithoutFocus() {
     widget.setPtpInput(nullptr);
 }
 
+void testRawTouchpadResamplerTimerIntegration() {
+    qputenv("VQT_PTP_EVDEV", "0");
+    qunsetenv("VQT_PTP_RESAMPLE");
+    MockPtpServer ptpServer;
+    QTemporaryFile cfg;
+    CHECK(cfg.open());
+    cfg.write(QByteArray("[native]\nport=") + QByteArray::number(ptpServer.port()) + "\n");
+    cfg.flush();
+
+    vqt::PtpInput ptp(false, false, cfg.fileName());
+    vqt::ptp::RawPadGeometry geom{
+        .minX          = 0,
+        .maxX          = 3990,
+        .resX          = 31,
+        .minY          = 0,
+        .maxY          = 2578,
+        .resY          = 31,
+        .ptpWidthMm    = 400.0F,
+        .ptpHeightMm   = 300.0F,
+        .ptpMaxX       = 8000,
+        .ptpMaxY       = 6000,
+        .tapSuppressMm = 3.0F,
+        .invertScroll  = false,
+    };
+    vqt::PtpInputTestAccess::attachRawModel(ptp, geom);
+    ptp.setRefreshMilliHz(240000);
+    ptp.setRawTargetActive(true);
+
+    // Feed 5 real 143 Hz (~7 ms) samples; timerfd should emit >= 7 total monotonic frames.
+    vqt::ptp::RawSlotSnapshot slots{};
+    slots[0] = vqt::ptp::RawSlot{true, 10, 1500, 1200};
+    slots[1] = vqt::ptp::RawSlot{true, 11, 2000, 1200};
+    vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+    for (int i = 0; i < 4; ++i) {
+        const auto next = std::chrono::steady_clock::now() + 7ms;
+        while (std::chrono::steady_clock::now() < next) {
+            QCoreApplication::processEvents();
+            std::this_thread::sleep_for(1ms);
+        }
+        slots[0].y += 310;
+        slots[1].y += 310;
+        vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+    }
+    // Wait for resampler to catch up and disarm cleanly.
+    const auto deadline = std::chrono::steady_clock::now() + 500ms;
+    while (vqt::PtpInputTestAccess::resampleArmed(ptp) &&
+           std::chrono::steady_clock::now() < deadline) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(!vqt::PtpInputTestAccess::resampleArmed(ptp));
+    ptpServer.drain();
+    const auto count = ptpServer.frameCount();
+    CHECK(count >= 7);
+    const auto startY = ptpServer.frameAt(0).contacts[0].y;
+    for (std::size_t i = 1; i < count; ++i) {
+        CHECK(ptpServer.frameAt(i).contacts[0].y >= ptpServer.frameAt(i - 1).contacts[0].y);
+    }
+    CHECK(ptpServer.frameAt(count - 1).contacts[0].y == startY + 800);
+
+    // Lift ends gesture with timer disarmed.
+    slots[0] = {};
+    slots[1] = {};
+    vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
+    ptpServer.pump(count + 1);
+    CHECK(!vqt::PtpInputTestAccess::resampleArmed(ptp));
+    CHECK(!ptpServer.frameAt(count).contacts[0].tipSwitch);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -463,5 +535,6 @@ int main(int argc, char **argv) {
 
     widget.setQemuClient(nullptr);
     testHoverRawTouchpadWithoutFocus();
+    testRawTouchpadResamplerTimerIntegration();
     return 0;
 }

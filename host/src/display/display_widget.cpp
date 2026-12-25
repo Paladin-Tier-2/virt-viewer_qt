@@ -1,6 +1,7 @@
 #include "display/display_widget.hpp"
 #include "display/fullscreen_texture_renderer.hpp"
 #include "display/refresh_rate.hpp"
+#include "input/ptp_input.hpp"
 
 #include <QDebug>
 #include <QLabel>
@@ -229,6 +230,9 @@ void DisplayWidget::submitUIInfo() {
         qCritical() << "Cannot negotiate display refresh. Waiting for a supported screen rate"
                     << hz << "Hz or set VQT_REFRESH_HZ (60-240).";
         return;
+    }
+    if (ptpInput_) {
+        ptpInput_->setRefreshMilliHz(*rate);
     }
 
     const auto physicalWidth =

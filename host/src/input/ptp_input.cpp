@@ -13,9 +13,12 @@
 #include <QWheelEvent>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
+#include <sys/timerfd.h>
+#include <unistd.h>
 
 namespace vqt {
 namespace {
@@ -43,6 +46,10 @@ constexpr int LegacyInactivityTimeoutMs = 750;
 
 // Keep QEMU's 400 ms usb-ptp watchdog alive during motionless raw-evdev holds.
 constexpr int RawKeepaliveMs = 150;
+
+// Stay faster than 240 Hz (4.167 ms) so resampled ticks never drift behind
+// guest VSync, yet > 4.000 ms so legacy poll-interval-ms=4 VMs never back up.
+constexpr std::uint64_t MinResamplePeriodNs = 4'050'000ULL;
 
 ptp::ModelConfig modelConfig(bool invertScroll, const QSettings &settings) {
     ptp::ModelConfig config{};
@@ -174,6 +181,17 @@ PtpInput::PtpInput(bool invertScroll, bool logGestures, const QString &configPat
             sendFrames(rawModel_->onKeepalive(nowNs()), FrameSource::Keepalive);
         }
     });
+    resampleDisabled_ =
+        QString::fromUtf8(qgetenv("VQT_PTP_RESAMPLE")).trimmed() == QStringLiteral("0");
+    if (!resampleDisabled_) {
+        resampleFd_.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
+        if (resampleFd_) {
+            resampleNotifier_ = new QSocketNotifier(resampleFd_.get(), QSocketNotifier::Read, this);
+            resampleNotifier_->setEnabled(false);
+            connect(resampleNotifier_, &QSocketNotifier::activated, this,
+                    [this] { onResampleTick(); });
+        }
+    }
     initRawTouchpad(config);
     qInfo() << "Native QEMU PTP connected; pan gain=" << model_.config().panGainMmPerPx << "mm/px";
 }
@@ -199,6 +217,7 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
     }
     const auto &info = rawTouchpad_->info();
     rawModel_.emplace(info.geometry);
+    rawModel_->setOutputPeriodNs(resamplePeriodNs_);
     rawTouchpad_->setSyncHandler([this](const ptp::RawSlotSnapshot &slots) { onRawSync(slots); });
     rawTouchpad_->setErrorHandler([this] {
         qWarning() << "Raw evdev touchpad unavailable; falling back to Wayland scroll events";
@@ -207,6 +226,7 @@ void PtpInput::initRawTouchpad(const ptp::ModelConfig &config) {
             rawModel_.reset();
         }
         rawKeepalive_.stop();
+        updateResampleTimer();
         rawTouchpad_.release()->deleteLater();
     });
     const double wMm =
@@ -230,9 +250,69 @@ void PtpInput::onRawSync(const ptp::RawSlotSnapshot &slots) {
     if (!frames.empty()) {
         sendFrames(frames, FrameSource::Evdev);
     }
+    updateResampleTimer();
+}
+
+void PtpInput::onResampleTick() {
+    std::uint64_t expirations = 0;
+    while (::read(resampleFd_.get(), &expirations, sizeof(expirations)) > 0) {
+    }
+    if (!rawModel_) {
+        updateResampleTimer();
+        return;
+    }
+    const auto frames = rawModel_->onTick(nowNs());
+    if (!frames.empty()) {
+        sendFrames(frames, FrameSource::Resample);
+    }
+    updateResampleTimer();
+}
+
+void PtpInput::updateResampleTimer() {
+    if (!resampleFd_ || !resampleNotifier_) {
+        return;
+    }
+    const bool want = rawModel_ && rawModel_->needsResampleTick() && resamplePeriodNs_ > 0;
+    if (want == resampleArmed_ && (!want || armedPeriodNs_ == resamplePeriodNs_)) {
+        return;
+    }
+    itimerspec spec{};
+    if (want) {
+        spec.it_value.tv_sec  = static_cast<time_t>(resamplePeriodNs_ / 1'000'000'000ULL);
+        spec.it_value.tv_nsec = static_cast<long>(resamplePeriodNs_ % 1'000'000'000ULL);
+        spec.it_interval      = spec.it_value;
+        armedPeriodNs_        = resamplePeriodNs_;
+    } else {
+        armedPeriodNs_ = 0;
+    }
+    if (::timerfd_settime(resampleFd_.get(), 0, &spec, nullptr) == 0) {
+        resampleArmed_ = want;
+        resampleNotifier_->setEnabled(want);
+    } else {
+        resampleArmed_ = false;
+        armedPeriodNs_ = 0;
+        resampleNotifier_->setEnabled(false);
+    }
+}
+
+void PtpInput::setRefreshMilliHz(std::uint32_t refreshMilliHz) {
+    if (resampleDisabled_ || refreshMilliHz == 0) {
+        resamplePeriodNs_ = 0;
+    } else {
+        const std::uint64_t frameNs = 1'000'000'000'000ULL / refreshMilliHz;
+        resamplePeriodNs_ = std::max<std::uint64_t>(MinResamplePeriodNs, frameNs * 98 / 100);
+    }
+    if (rawModel_) {
+        rawModel_->setOutputPeriodNs(resamplePeriodNs_);
+    }
+    updateResampleTimer();
 }
 
 PtpInput::~PtpInput() {
+    if (resampleNotifier_) {
+        resampleNotifier_->setEnabled(false);
+    }
+    resampleFd_.reset();
     QObject::disconnect(&socket_, nullptr, this, nullptr);
     QObject::disconnect(&nativeSocket_, nullptr, this, nullptr);
 }
@@ -252,6 +332,7 @@ void PtpInput::reset() {
     rawKeepalive_.stop();
     noPhaseEnd_.stop();
     inactivity_.stop();
+    updateResampleTimer();
 }
 
 void PtpInput::setRawTargetActive(bool active) {
@@ -260,6 +341,7 @@ void PtpInput::setRawTargetActive(bool active) {
         sendFrames(rawModel_->onCancel(nowNs()), FrameSource::Evdev);
         rawKeepalive_.stop();
     }
+    updateResampleTimer();
 }
 
 void PtpInput::sendFrames(const std::vector<ptp::Frame> &frames, FrameSource source) {
@@ -269,6 +351,7 @@ void PtpInput::sendFrames(const std::vector<ptp::Frame> &frames, FrameSource sou
         return;
     }
     const char *srcName = source == FrameSource::Evdev       ? "evdev"
+                          : source == FrameSource::Resample  ? "resample"
                           : source == FrameSource::Keepalive ? "keepalive"
                                                              : "wayland";
     for (const auto &frame : frames) {
