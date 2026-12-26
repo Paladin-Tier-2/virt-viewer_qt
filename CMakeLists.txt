@@ -26,11 +26,14 @@ add_library(vqt_core STATIC
 target_include_directories(vqt_core PUBLIC host/src)
 target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 
-add_library(vqt_presentation STATIC host/src/display/presentation_feedback.cpp)
+add_library(vqt_presentation STATIC
+    host/src/display/presentation_feedback.cpp
+    host/src/input/pointer_confinement.cpp
+)
 target_include_directories(vqt_presentation PUBLIC host/src)
 target_link_libraries(vqt_presentation PRIVATE Qt6::Gui)
 option(VQT_WAYLAND_PRESENTATION "Use Wayland presentation timing when available" ON)
-if(VQT_WAYLAND_PRESENTATION)
+if(UNIX AND NOT APPLE)
     pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
     pkg_get_variable(PROTOCOLS_DIR wayland-protocols pkgdatadir)
     find_program(WAYLAND_SCANNER wayland-scanner)
@@ -38,7 +41,20 @@ if(VQT_WAYLAND_PRESENTATION)
     get_target_property(gui_includes Qt6::Gui INTERFACE_INCLUDE_DIRECTORIES)
     find_path(VQT_QPA_INCLUDE qpa/qplatformnativeinterface.h
         HINTS ${gui_includes} "$ENV{HOME}/.local/include/qt6/QtGui" PATH_SUFFIXES "${Qt6Gui_VERSION}/QtGui")
-    if(WAYLAND_FOUND AND WAYLAND_SCANNER AND EXISTS "${protocol}" AND VQT_QPA_INCLUDE)
+    set(constraints "${PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
+    if(WAYLAND_FOUND AND WAYLAND_SCANNER AND VQT_QPA_INCLUDE AND
+       Qt6Gui_VERSION VERSION_GREATER_EQUAL 6.7 AND EXISTS "${constraints}")
+        enable_language(C)
+        add_custom_command(OUTPUT pointer-constraints-client.h pointer-constraints.c
+            COMMAND ${WAYLAND_SCANNER} client-header ${constraints} pointer-constraints-client.h
+            COMMAND ${WAYLAND_SCANNER} private-code ${constraints} pointer-constraints.c
+            DEPENDS "${constraints}" VERBATIM)
+        target_sources(vqt_presentation PRIVATE pointer-constraints-client.h pointer-constraints.c)
+        target_include_directories(vqt_presentation PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VQT_QPA_INCLUDE})
+        target_compile_definitions(vqt_presentation PRIVATE VQT_POINTER_CONSTRAINTS)
+        target_link_libraries(vqt_presentation PRIVATE PkgConfig::WAYLAND)
+    endif()
+    if(VQT_WAYLAND_PRESENTATION AND WAYLAND_FOUND AND WAYLAND_SCANNER AND EXISTS "${protocol}" AND VQT_QPA_INCLUDE)
         enable_language(C)
         add_custom_command(OUTPUT presentation-time-client.h presentation-time.c
             COMMAND ${WAYLAND_SCANNER} client-header ${protocol} presentation-time-client.h
@@ -49,7 +65,7 @@ if(VQT_WAYLAND_PRESENTATION)
         target_compile_definitions(vqt_presentation PRIVATE VQT_WAYLAND_PRESENTATION)
         target_link_libraries(vqt_presentation PRIVATE PkgConfig::WAYLAND)
         message(STATUS "Wayland presentation feedback enabled")
-    else()
+    elseif(VQT_WAYLAND_PRESENTATION)
         message(STATUS "Wayland timing unavailable (requires Qt QPA headers, wayland-client, protocols and scanner)")
     endif()
 endif()

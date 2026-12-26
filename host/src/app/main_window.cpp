@@ -1,6 +1,7 @@
 #include "app/main_window.hpp"
 
 #include "display/display_widget.hpp"
+#include "input/pointer_confinement.hpp"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -13,6 +14,30 @@ MainWindow::MainWindow(DisplayWidget *display, QWidget *parent)
     setCentralWidget(display_);
     resize(1280, 720);
     display_->setFullscreenToggleHandler([this] { toggleFullscreen(); });
+}
+
+MainWindow::~MainWindow() = default;
+
+bool MainWindow::event(QEvent *event) {
+    const bool handled = QMainWindow::event(event);
+    switch (event->type()) {
+    case QEvent::WindowDeactivate:
+    case QEvent::Hide:
+        confinement_.reset();
+        break;
+    case QEvent::WindowActivate:
+    case QEvent::WindowStateChange:
+    case QEvent::Show:
+        if (!isFullScreen() || isMinimized() || !isVisible() || !isActiveWindow()) {
+            confinement_.reset();
+        } else if (!confinement_ && windowHandle()) {
+            confinement_ = std::make_unique<PointerConfinement>(*windowHandle());
+        }
+        break;
+    default:
+        break;
+    }
+    return handled;
 }
 
 void MainWindow::setCloseHandler(std::function<bool()> handler) {
@@ -28,8 +53,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 void MainWindow::toggleFullscreen() {
-    fullscreen_ = !fullscreen_;
-    if (fullscreen_) {
+    if (!isFullScreen()) {
         showFullScreen();
     } else {
         showNormal();
