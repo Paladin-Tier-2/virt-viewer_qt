@@ -70,8 +70,9 @@ class FrameClock {
     static constexpr std::int64_t EnterDangerUs = 1500;
     static constexpr std::int64_t ExitSafeUs    = 2250;
     static constexpr std::int64_t PostVBlankUs  = 350;
+    static constexpr std::int64_t WrapSafeUs    = 1200;
     static constexpr int EnterStreak            = 2;
-    static constexpr int ExitStreak             = 3;
+    static constexpr int ExitStreak             = 4;
 
     std::int64_t clusterWaitUs(std::int64_t now, bool partial) {
         if (!partial || !period_ || now < last_ - ClockToleranceUs ||
@@ -101,9 +102,10 @@ class FrameClock {
             return 0;
         }
 
-        const auto enterUs = std::min(EnterDangerUs, period_ * 36 / 100);
-        const auto exitUs  = std::min(ExitSafeUs, period_ * 56 / 100);
-        const auto postUs  = std::min(PostVBlankUs, period_ * 10 / 100);
+        const auto enterUs    = std::min(EnterDangerUs, period_ * 36 / 100);
+        const auto exitUs     = std::min(ExitSafeUs, period_ * 56 / 100);
+        const auto postUs     = std::min(PostVBlankUs, period_ * 10 / 100);
+        const auto wrapSafeUs = std::min(WrapSafeUs, period_ * 30 / 100);
 
         const auto predSwap     = now + swapLeadUs_;
         const auto phaseSinceVb = ((predSwap - last_) % period_ + period_) % period_;
@@ -129,10 +131,15 @@ class FrameClock {
                 if (distinctFrame && ++safeStreak_ >= ExitStreak) {
                     shifted_    = false;
                     safeStreak_ = 0;
+                    return 0;
                 }
-                return 0;
+                // Only bypass the shift while still latched if the frame genuinely
+                // wrapped past VBlank. Dropping delay to 0 on a single-frame jitter
+                // across exitUs collapses it onto the previous shifted frame's VBlank.
+                if (phaseSinceVb <= wrapSafeUs) return 0;
+            } else if (distinctFrame) {
+                safeStreak_ = 0;
             }
-            if (distinctFrame) safeStreak_ = 0;
         }
 
         if (phaseSinceVb < postUs) return postUs - phaseSinceVb;

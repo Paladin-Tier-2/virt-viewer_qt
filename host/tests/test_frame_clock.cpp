@@ -94,16 +94,25 @@ void testHysteresisPreventsOscillationAtCutoffEdge() {
     CHECK(clock.phaseShifted());
     CHECK(j2.delayUs == 2550);
 
-    // Drifting deep into safe zone (remToVb = 2500 >= 2250) stops delaying immediately and
-    // unlatches on 3rd frame.
-    const auto s1 = clock.wait(108334 + 3 * period - 700 - 2500, false);
-    CHECK(s1.delayUs == 0);
+    // Single-frame jitter across ExitSafeUs (remToVb = 2400 -> phaseSinceVb = 1767 > WrapSafeUs)
+    // must keep shifting until 4 consecutive distinct safe frames unlatch, so it never collapses
+    // onto the previous shifted frame's VBlank.
+    const auto s1 = clock.wait(108334 + 3 * period - 700 - 2400, false);
+    CHECK(s1.delayUs == 2750);
     CHECK(clock.phaseShifted());
-    const auto s2 = clock.wait(108334 + 4 * period - 700 - 2500, false);
-    CHECK(s2.delayUs == 0);
+    const auto jitterBack = clock.wait(108334 + 4 * period - 700 - 2100, false);
+    CHECK(jitterBack.delayUs == 2450);
     CHECK(clock.phaseShifted());
-    const auto s3 = clock.wait(108334 + 5 * period - 700 - 2500, false);
-    CHECK(s3.delayUs == 0);
+
+    // Four sustained safe frames cleanly unlatch on the 4th frame.
+    CHECK(clock.wait(108334 + 5 * period - 700 - 2500, false).delayUs == 2850);
+    CHECK(clock.phaseShifted());
+    CHECK(clock.wait(108334 + 6 * period - 700 - 2500, false).delayUs == 2850);
+    CHECK(clock.phaseShifted());
+    CHECK(clock.wait(108334 + 7 * period - 700 - 2500, false).delayUs == 2850);
+    CHECK(clock.phaseShifted());
+    const auto s4 = clock.wait(108334 + 8 * period - 700 - 2500, false);
+    CHECK(s4.delayUs == 0);
     CHECK(!clock.phaseShifted());
 }
 
@@ -117,7 +126,7 @@ void testWraparoundAcrossVBlankIsContinuous() {
     CHECK(clock.wait(107134, false).delayUs == 850);
     CHECK(clock.phaseShifted());
 
-    // Drift smoothly across VBlank: -100 us, 0 us, +150 us, +350 us, +500 us, +600 us.
+    // Drift smoothly across VBlank: -100 us, 0 us, +150 us, +350 us, +500 us, +600 us, +700 us.
     const auto beforeVb = clock.wait(100000 + 3 * period - 700 - 100, false);
     CHECK(beforeVb.delayUs == 450);
 
@@ -128,14 +137,16 @@ void testWraparoundAcrossVBlankIsContinuous() {
     CHECK(after150.delayUs == 200);
     CHECK(clock.phaseShifted());
 
-    // Past +350 us (remToVb = 3817 >= 2250): delay drops to 0 with no VBlank jump, then unlatches
-    // on 3rd frame.
+    // Past +350 us (phaseSinceVb <= WrapSafeUs): delay drops to 0 immediately with no VBlank jump,
+    // then unlatches on the 4th safe frame.
     const auto after350 = clock.wait(100000 + 6 * period - 700 + 350, false);
     CHECK(after350.delayUs == 0);
     CHECK(clock.phaseShifted());
     CHECK(clock.wait(100000 + 7 * period - 700 + 500, false).delayUs == 0);
     CHECK(clock.phaseShifted());
     CHECK(clock.wait(100000 + 8 * period - 700 + 600, false).delayUs == 0);
+    CHECK(clock.phaseShifted());
+    CHECK(clock.wait(100000 + 9 * period - 700 + 700, false).delayUs == 0);
     CHECK(!clock.phaseShifted());
 }
 
