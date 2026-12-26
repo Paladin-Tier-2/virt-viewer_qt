@@ -37,6 +37,21 @@ distances across logs. The clocks have different origins and cannot measure
 one-way latency by subtraction. An application can accumulate small deltas
 before it scrolls.
 
+## First scroll after idle
+
+Windows can suspend the dedicated `usb-mouse,wheel-only=on` device between
+scrolls. If the first detents arrive in a burst, run the following in an
+elevated Windows PowerShell from the repository root in the guest.
+
+```powershell
+.\tools\wheel\wheel-power.ps1 active
+```
+
+This disables selective suspend for the single QEMU USB Mouse and restarts
+that device. Use `status` to check the setting (0 keeps it active) or
+`default` to restore QEMU's setting of 1. Leave the tablet and touchpad as
+configured. Use this only when the QEMU USB Mouse is the dedicated wheel.
+
 ## Separate mouse input from document motion
 
 [Qt Wayland](https://github.com/qt/qtbase/blob/v6.11.2/src/plugins/platforms/wayland/qwaylandwindow.cpp#L1247)
