@@ -28,6 +28,16 @@ Validated on Linux/Wayland (KDE Plasma / KWin) hosts with AMD RADV (Radeon 680M)
 
 ### 1. Build QEMU
 
+For an existing user installation at `~/.local/libexec/virt-viewer-qt/qemu-system-x86_64`, run this from the viewer repository:
+
+```sh
+python3 scripts/deploy-qemu.py deploy
+```
+
+The [installer](../scripts/deploy-qemu.py) builds the committed QEMU submodule, runs the GPU submission test and checks the embedded Git revision. It preserves the file mode, group and access ACL when replacing the emulator. Running VMs keep the old executable until you shut them down and start them again. The domain XML and Meta+O shortcut stay unchanged.
+
+Use `python3 scripts/deploy-qemu.py check` to compare the installed executable with the build. Use `python3 scripts/deploy-qemu.py rollback` to restore the previous executable. Each command accepts `--target PATH` for another user-owned installation. For a first installation, follow the steps below.
+
 Adjust `--prefix` if you want a different install path. Put the resulting `<prefix>/bin/qemu-system-x86_64` in your domain's `<emulator>` element:
 
 ```sh
