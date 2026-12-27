@@ -52,7 +52,7 @@ class Deployment(unittest.TestCase):
             "sha256": {"archive": "zip", **{k: self.after[k] for k in tool.MEMBERS}},
         }
         self.guest = Mock()
-        self.guest.call.side_effect = [None, "backup", "oem2.inf", None]
+        self.guest.call.side_effect = [None, "backup", None, None, self.after]
         self.enterContext(patch.object(tool, "check_viewer_closed"))
         self.enterContext(patch.object(tool.time, "sleep"))
         self.after["boot"] = 2
@@ -107,13 +107,12 @@ class Deployment(unittest.TestCase):
         self.guest.reboot.assert_not_called()
 
     def test_upgrade_and_guarded_rollback(self):
-        self.guest.call.side_effect = [None, "backup", "oem2.inf", None, self.after]
         self.assertEqual(self.install(self.before), 0)
         record = json.loads(self.receipt.read_text())
         for key in ("version", "device", "inf", *tool.MEMBERS):
             self.assertEqual(record["previous"][key], self.before[key])
         old = Mock()
-        old.call.side_effect = ["oem1.inf", dict(self.before, boot=3)]
+        old.call.side_effect = [None, self.after, dict(self.before, boot=3)]
         for key in ("device", "inf", "version"):
             wrong = dict(self.after, **{key: "unrelated"})
             with self.assertRaises(RuntimeError):
@@ -123,11 +122,18 @@ class Deployment(unittest.TestCase):
         old.reboot.assert_called_once()
         self.assertEqual(old.call.call_args_list[0].args, ("rollback",))
 
+    def test_rollback_checks_the_selected_inf_after_reboot(self):
+        self.install(self.before)
+        record = json.loads(self.receipt.read_text())
+        self.guest.call.side_effect = [None, dict(self.before, boot=3, inf="oem9.inf")]
+        with self.assertRaisesRegex(RuntimeError, "Unexpected inf"):
+            tool.rollback(self.guest, self.after, record)
+
     def test_post_reboot_mismatch_fails(self):
         self.guest.call.side_effect = [
             None,
             "backup",
-            "oem2.inf",
+            None,
             None,
             dict(self.after, x86="stale"),
         ]
@@ -142,17 +148,112 @@ class Deployment(unittest.TestCase):
             self.assertEqual(tool.main(["check", "--target", str(target)]), 0)
             guest.assert_not_called()
 
-    def test_pending_upgrade_blocks_changes(self):
+    def interrupt_upgrade(self):
+        """Simulate losing the installer reply after Windows accepted the package."""
+        self.guest.call.side_effect = [None, "backup", TimeoutError("lost reply"), None]
+        with self.assertRaises(TimeoutError):
+            self.install(self.before)
+        self.guest.reset_mock()
+        self.guest.call.side_effect = None
+        self.guest.call.return_value = True
+        return self.receipt.with_suffix(".pending.json")
+
+    def test_recovered_upgrade_preserves_backup_without_reinstall(self):
+        pending = self.interrupt_upgrade()
+        original = json.loads(pending.read_text())
+        self.assertEqual(self.install(self.after), 0)
+        self.guest.call.assert_called_once_with(
+            "confirm",
+            id=original["id"],
+            previous=original["previous"],
+            device="gpu",
+            inf="oem2.inf",
+        )
+        self.guest.upload.assert_not_called()
+        self.guest.reboot.assert_not_called()
+        original["expected"].update(device="gpu", inf="oem2.inf")
+        self.assertEqual(json.loads(self.receipt.read_text()), original)
+        self.assertFalse(pending.exists())
+
+    def test_rejected_upgrade_reuses_verified_backup_after_reboot(self):
+        pending = self.interrupt_upgrade()
+        original = json.loads(pending.read_text())
+        with self.assertRaisesRegex(RuntimeError, "Restart Windows"):
+            self.install(self.before)
+        self.guest.call.assert_not_called()
+        self.guest.call.side_effect = [True, None, None, None, dict(self.after, boot=3)]
+        self.assertEqual(self.install(dict(self.before, boot=2)), 0)
+        self.assertEqual(
+            [c.args[0] for c in self.guest.call.call_args_list],
+            ["confirm", "prepare", "install", "cleanup", "status"],
+        )
+        self.assertEqual(json.loads(self.receipt.read_text())["id"], original["id"])
+        self.assertFalse(pending.exists())
+
+    def test_recovery_refuses_unrelated_or_incomplete_install(self):
+        pending = self.interrupt_upgrade()
+        original = pending.read_bytes()
+        self.receipt.write_text("last upgrade")
+        for current in (
+            self.before,
+            dict(self.after, device="other"),
+            dict(self.after, inf="oem1.inf"),
+            dict(self.after, x86="stale"),
+        ):
+            with self.subTest(current=current), self.assertRaises(RuntimeError):
+                self.install(current)
+        with (
+            patch.dict(self.manifest["sha256"], archive="other"),
+            self.assertRaisesRegex(RuntimeError, "Unfinished"),
+        ):
+            self.install(self.after)
+        self.guest.call.side_effect = RuntimeError("Backup missing")
+        with self.assertRaisesRegex(RuntimeError, "Backup missing"):
+            self.install(self.after)
+        self.assertEqual(pending.read_bytes(), original)
+        self.assertEqual(self.receipt.read_text(), "last upgrade")
+        self.guest.reboot.assert_not_called()
+
+    def test_pending_upgrade_blocks_rollback(self):
         target = self.receipt.with_name("local.toml")
         target.write_text(
             f'artifacts = "{target.parent}"\nuuid = "{tool.uuid.UUID(int=0)}"'
         )
         target.with_name(f"rollback-{tool.uuid.UUID(int=0)}.pending.json").touch()
         with patch.object(tool, "Guest") as guest:
-            for action in ("deploy", "rollback"):
-                with self.assertRaisesRegex(RuntimeError, "Unfinished"):
-                    tool.main([action, "--target", str(target)])
+            with self.assertRaisesRegex(RuntimeError, "Unfinished"):
+                tool.main(["rollback", "--target", str(target)])
             guest.assert_not_called()
+
+
+class ViewerGuard(unittest.TestCase):
+    def test_only_a_proven_other_viewer_is_exempt(self):
+        guest = Mock()
+        guest.connection.getURI.return_value = "qemu:///system"
+        production = Mock()
+        production.name.return_value = "win10"
+        lab = Mock()
+        lab.name.return_value = "lab"
+        guest.connection.listAllDomains.return_value = [production, lab]
+        key = hashlib.sha256(b"qemu:///system\0win10").hexdigest()
+        listener = f"0: 2 0 00010000 0001 01 42 @vqt-1000-{key}"
+        with (
+            patch.object(
+                tool.subprocess, "run", return_value=Mock(returncode=0, stdout="123")
+            ),
+            patch.object(tool.os, "getuid", return_value=1000),
+            patch.object(Path, "read_text", return_value=listener),
+            patch.object(Path, "iterdir", return_value=[Path("/proc/123/fd/7")]),
+            patch.object(tool.os, "readlink", return_value="socket:[42]") as link,
+        ):
+            guest.vm = production
+            with self.assertRaisesRegex(RuntimeError, "Close the viewer"):
+                tool.check_viewer_closed(guest)
+            guest.vm = lab
+            tool.check_viewer_closed(guest)
+            link.return_value = "socket:[43]"
+            with self.assertRaisesRegex(RuntimeError, "Close the viewer"):
+                tool.check_viewer_closed(guest)
 
 
 class Release(unittest.TestCase):

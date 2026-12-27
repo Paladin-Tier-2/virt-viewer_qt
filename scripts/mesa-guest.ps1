@@ -62,10 +62,14 @@ function Export-Backup {
     $path = Join-Path $backupRoot $request.id
     New-Item -ItemType Directory -Path $path | Out-Null
     Invoke-Pnp -Arguments @('/export-driver', $request.inf, $path)
+    Assert-Export $path
+    return $path
+}
+
+function Assert-Export([string]$path) {
     $files = @(Get-ChildItem $path -Recurse -Filter viogpu3d.inf)
     if ($files.Count -ne 1) { throw 'Export missing or ambiguous' }
     Assert-Package $files[0].DirectoryName
-    return $path
 }
 
 function Assert-Package([string]$dir) {
@@ -111,30 +115,41 @@ function Install-PackageFiles {
     } finally {
         foreach ($entry in $added) { Remove-Item -LiteralPath $entry }
     }
-    $installed = Get-DisplayDriver
-    if ($installed.DriverVersion -ne $request.version) { throw 'Windows did not select the requested package' }
-    return $installed.InfName
 }
 
-function Restore-StagedDriver {
-    Assert-Current
+function Assert-StagedDriver {
     $previous = $request.previous
-    $path = Join-Path $backupRoot $request.id
-    if (!(Test-Path -LiteralPath $path)) { throw 'Backup missing' }
-    # Removing a published INF affects every device using it. Refuse shared packages.
-    $users = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq $request.inf)
-    if ($users.Count -ne 1) { throw 'Active INF is shared or unused' }
     $old = Get-WindowsDriver -Online -Driver $previous.inf
     if ($old.Version.ToString() -ne $previous.version -or
         (Split-Path $old.OriginalFileName -Leaf) -ne 'viogpu3d.inf') {
         throw 'Previous driver no longer staged. Recover from the export.'
     }
     Assert-Package (Split-Path $old.OriginalFileName)
-    Invoke-Pnp -Arguments @('/delete-driver', $request.inf, '/uninstall')
-    if ((Get-DisplayDriver).InfName -ne $previous.inf) {
-        throw 'Windows did not select the previous INF. Inspect the exported package.'
+}
+
+function Confirm-Upgrade {
+    Assert-Current
+    $installed = Get-PnpDeviceProperty -InstanceId $request.device -KeyName DEVPKEY_Device_InstallDate
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+    $export = Get-Item -LiteralPath (Join-Path $backupRoot $request.id)
+    if (!$installed.Data -or $installed.Data.ToUniversalTime() -ge $boot -or $export.CreationTimeUtc -ge $boot) {
+        throw 'Restart Windows after installation and run deploy again'
     }
-    return $previous.inf
+    Assert-Export $export.FullName
+    Assert-StagedDriver
+    return $true
+}
+
+function Restore-StagedDriver {
+    Assert-Current
+    $path = Join-Path $backupRoot $request.id
+    if (!(Test-Path -LiteralPath $path)) { throw 'Backup missing' }
+    # Removing a published INF affects every device using it. Refuse shared packages.
+    $users = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq $request.inf)
+    if ($users.Count -ne 1) { throw 'Active INF is shared or unused' }
+    Assert-StagedDriver
+    # Win32_PnPSignedDriver can keep reporting the deleted INF until reboot.
+    Invoke-Pnp -Arguments @('/delete-driver', $request.inf, '/uninstall')
 }
 
 $result = switch ($request.action) {
@@ -147,6 +162,7 @@ $result = switch ($request.action) {
     }
     'backup' { Export-Backup }
     'install' { Install-PackageFiles }
+    'confirm' { Confirm-Upgrade }
     'rollback' { Restore-StagedDriver }
     'cleanup' { Remove-Item -LiteralPath $request.stage -Recurse -Force }
     default { throw 'Unknown operation' }

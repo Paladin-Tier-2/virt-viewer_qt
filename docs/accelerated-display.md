@@ -242,6 +242,8 @@ Run `python3 -m unittest discover -s tests` to test the deployment logic without
 
 Having the right files on disk isn't enough to tell us which build an application is using. Open OneNote and run `python3 scripts/deploy-mesa.py verify`. This checks the kernel and both DLLs against the manifest, including the files loaded by `dwm` and OneNote. Note that `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one. Exit 2 means OneNote verification is incomplete.
 
-To roll back, save your work, disconnect the viewer and run `python3 scripts/deploy-mesa.py rollback`. This requires the last upgrade receipt and the previous driver still staged in the Windows driver store. The script removes the recorded upgrade, checks which INF Windows selected, then restarts Windows and verifies the previous binaries.
+To roll back, save your work, disconnect the viewer and run `python3 scripts/deploy-mesa.py rollback`. This requires the last upgrade receipt and the previous driver still staged in the Windows driver store. The script removes the recorded upgrade, restarts Windows and checks the selected INF, version and binaries against the receipt.
 
-**The exported backup is for manual recovery.** If the previous package is no longer staged, use Device Manager’s **Have Disk** option with the exported INF. The guest-specific rollback receipt under `artifacts` records the export path. If an upgrade was interrupted, check the installed driver and the pending receipt before clearing it.
+If an upgrade was interrupted, restart Windows and run `python3 scripts/deploy-mesa.py deploy` again. The script checks the active driver, the previous driver in the store and the exported backup. If the upgrade succeeded, it completes the rollback record. If the original driver is still intact, it retries the same release using the verified backup. Keep the pending receipt if the checks fail.
+
+**The exported backup is for manual recovery.** If the previous package is no longer staged, use Device Manager’s **Have Disk** option with the exported INF. The guest-specific rollback receipt under `artifacts` records the export path.
