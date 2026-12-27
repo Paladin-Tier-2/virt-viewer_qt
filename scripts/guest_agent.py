@@ -12,7 +12,10 @@ def powershell_arguments(script: str, request: dict) -> list[str]:
     """Pass the request as JSON data, keeping paths and names out of PowerShell syntax."""
     payload = base64.b64encode(json.dumps(request).encode()).decode()
     preamble = f"$request = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}')))"
-    command = base64.b64encode(f"{preamble}\n{script}".encode("utf-16le")).decode()
+    # A script with a param() block must start in its own scope.
+    command = base64.b64encode(
+        f"{preamble}\n& {{\n{script}\n}}".encode("utf-16le")
+    ).decode()
     if len(command) >= 32000:
         raise ValueError("Guest command exceeds the Windows command line limit")
     return ["-NoProfile", "-NonInteractive", "-EncodedCommand", command]
@@ -32,7 +35,7 @@ class Guest:
         if self.vm.UUIDString() != target["uuid"]:
             raise RuntimeError("Guest UUID mismatch")
         if not self.vm.isActive():
-            raise RuntimeError("Start Windows with the viewer first")
+            raise RuntimeError(f"Start {target['domain']} first")
         self.send = libvirt_qemu.qemuAgentCommand
         self.agent_error = libvirt.libvirtError
         self.reboot_mode = libvirt.VIR_DOMAIN_REBOOT_GUEST_AGENT
@@ -56,6 +59,22 @@ class Guest:
                 result = self.agent("file-write", handle=handle, **{"buf-b64": encoded})
                 if result["count"] != len(chunk):
                     raise OSError(f"Incomplete upload to {path}")
+        finally:
+            self.agent("file-close", handle=handle)
+
+    def download(self, path: str) -> bytes:
+        """Read a guest file in chunks and close the handle even on failure."""
+        handle = self.agent("file-open", path=path, mode="rb")
+        data = bytearray()
+        try:
+            while True:
+                part = self.agent("file-read", handle=handle, count=131072)
+                chunk = base64.b64decode(part.get("buf-b64", ""), validate=True)
+                if len(chunk) != part["count"] or (not chunk and not part["eof"]):
+                    raise OSError(f"Incomplete download from {path}")
+                data.extend(chunk)
+                if part["eof"]:
+                    return bytes(data)
         finally:
             self.agent("file-close", handle=handle)
 

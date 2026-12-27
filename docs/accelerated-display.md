@@ -189,11 +189,11 @@ The two `drm/virtio` damage-clip patches in [docs/patches/](patches/) are for Li
 
 ## Rebuilding and updating the Mesa driver
 
-Pinning `virtio-win-mesa` in Git only tracks the source commit; Windows keeps running its previously installed `viogpu_d3d10.dll` until you rebuild and deploy it.
+Windows installs Yttrium (`viogpu3d.sys`) and both copies of Mesa (`viogpu_d3d10.dll`) as a single driver package. Updating the Git submodules or rebuilding the viewer leaves the installed Windows driver unchanged.
 
 ### Updating an existing Windows guest
 
-If only Mesa has changed there is no need to replace `viogpu3d.sys`. We need to update the two copies of `viogpu_d3d10.dll` though, otherwise 32-bit and 64-bit applications could end up using different builds.
+For a new build, commit your changes in the affected submodules and commit their updated pins in the viewer repository. Set the top-level `version` in `drivers/local.toml` to an unused four-part version higher than both the base and installed versions. Usually you only need to increment the last number.
 
 If Yttrium is already installed, start Windows, save your work and close the viewer. Leave the VM running. From the repository root, run
 
@@ -201,7 +201,15 @@ If Yttrium is already installed, start Windows, save your work and close the vie
 python3 scripts/deploy-mesa.py deploy
 ```
 
-[deploy-mesa.py](../scripts/deploy-mesa.py) checks the selected package, exports the current driver, installs the update, restarts Windows and verifies the binaries. If the version already matches, it checks the files without reinstalling. For a first install, see [Setup](#setup).
+[deploy-mesa.py](../scripts/deploy-mesa.py) builds and signs a missing release, then validates the package, exports the current driver, installs the update, restarts Windows and verifies the binaries. An existing version is reused only if the package matches the committed pins. If Windows already reports that version, the script checks the files without reinstalling. For a first install, see [Setup](#setup).
+
+| Command | What it does |
+| --- | --- |
+| `python3 scripts/deploy-mesa.py package` | Build and sign a new release without installing it. |
+| `python3 scripts/deploy-mesa.py check` | Check the selected package offline. |
+| `python3 scripts/deploy-mesa.py deploy` | Install the selected release, building it first if needed. |
+| `python3 scripts/deploy-mesa.py verify` | Check Windows, DWM and OneNote against the selected manifest. |
+| `python3 scripts/deploy-mesa.py rollback` | Switch back to the previously staged driver. |
 
 ### Deployment prerequisites
 
@@ -212,6 +220,26 @@ python3 scripts/deploy-mesa.py deploy
 
 ### Driver development
 
+The top-level settings in `drivers/local.toml` select the installation target. The optional `[signing]` section selects the Windows machine that holds the key. For example, with the existing headless lab, replace the UUIDs with the values from `virsh -c qemu:///system domuuid DOMAIN` or the lab’s domain XML.
+
+```toml
+uri = "qemu:///system"
+domain = "win10"
+uuid = "<target UUID>"
+artifacts = "~/.local/share/virt-viewer-qt/win10/refresh"
+version = "<next four-part version>"
+
+[signing]
+uri = "qemu:///system"
+domain = "vqt-presentation-lab"
+uuid = "<signing guest UUID>"
+lab = "~/Projects/virt-viewer-test"
+kits = "~/Projects/virt-viewer-test/yttrium-build"
+tools = 'C:\ProgramData\VqtRefresh'
+```
+
+Omit `version` to use the repository manifest. For a new version the script reads the base ZIP from that manifest, starts the lab with `syslab.py` on `ytrial` and shuts it down only if it started it. Omit `lab` to use an already running signing guest. The signing guest needs the x64 guest agent, Inf2Cat and SignTool under `tools` or on PATH, and the trusted base signing certificate with its private key in `LocalMachine\My`.
+
 ![Mesa deployment from the pinned source through signing and installation in Windows](diagrams/mesa-deployment.svg)
 
 *(Source: [diagrams/mesa-deployment.excalidraw](diagrams/mesa-deployment.excalidraw))*
@@ -220,21 +248,17 @@ python3 scripts/deploy-mesa.py deploy
 
 Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Commit the new Mesa revision and the parent repository’s submodule pin. Leave the current manifest in place as the base release.
 
-Run `python3 scripts/mesa_release.py`. The [build script](../scripts/mesa_release.py) checks the Mesa checkout and build directories, runs Ninja for both architectures and stages the DLLs and `build.json` in `virtio-win-mesa/build/package/`. A kernel change requires a separately signed Yttrium base.
+The [build script](../scripts/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. It uses the lab’s extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
+
+The package reuses the base INF, Windows helper programs and other graphics libraries. Changes to those files require a new base from the [full driver build](#setup).
 
 #### 2. Package on Windows
 
-Transfer the staging directory and the base ZIP to the signing machine. Install the Windows SDK and WDK tools on PATH and keep the base signing key in the local machine’s Personal store. From PowerShell, run [package-mesa.ps1](../scripts/package-mesa.ps1) with your paths.
-
-```powershell
-.\scripts\package-mesa.ps1 -Base .\base.zip -Mesa .\package -OutputDirectory .\releases
-```
-
-The script verifies the base and DLLs, advances the final DriverVer component, rebuilds the catalog with Inf2Cat and signs it with SignTool. Supply `-Version` to select a higher four-part version. The versioned output folder contains `driver.zip`, `signer.cer` and the generated `manifest.toml`.
+The guest agent transfers the base ZIP and staged files to Windows. [package-mesa.ps1](../scripts/package-mesa.ps1) verifies the inputs, sets `DriverVer` and signs the kernel before generating and signing the catalog. Signing changes the kernel hash, so the generated manifest records the signed file. The host checks the returned files before publishing `driver.zip`, `signer.cer` and `manifest.toml` together under `artifacts/<version>/`.
 
 #### 3. Test and promote
 
-Copy the versioned folder intact under `artifacts`. Use `--manifest PATH` to select its generated manifest for `check`, then `deploy` and `verify` with the lab’s `--target PATH`. Test resizing and panning. Promote the same files by copying the generated manifest to `drivers/manifest.toml`. No hash or commit ID needs retyping.
+To test first, run `package`, then use `deploy --target PATH` with a lab configuration pointing to the same artifacts and version. Test resizing and panning. Run `deploy` with your normal configuration to install those same files. To promote the release as the repository default, copy its generated manifest to `drivers/manifest.toml`. No hash or commit ID needs retyping.
 
 Run `python3 -m unittest discover -s tests` to test the deployment logic without a VM.
 

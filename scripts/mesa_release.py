@@ -1,17 +1,24 @@
-"""Build the Windows Mesa DLLs and validate a signed release offline."""
+"""Build Mesa and Yttrium, sign on Windows and validate the resulting release."""
 
 import hashlib
 import io
 import json
 import re
 import subprocess
+import sys
+import tempfile
 import tomllib
+import uuid
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+
+from guest_agent import Guest
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "drivers/manifest.toml"
 MESA = ROOT / "virtio-win-mesa"
+YTTRIUM = ROOT / "yttrium-virtio-gpu"
 DLL = "src/gallium/targets/d3d10umd/viogpu_d3d10.dll"
 MEMBERS = {
     "kernel": "viogpu3d.sys",
@@ -40,20 +47,39 @@ def check_architecture(data: bytes, arch: str):
         raise ValueError(f"Wrong machine type for {arch}")
 
 
-def build_mesa():
-    """Stage both DLLs and their build metadata for a Mesa-only package update."""
+def build_drivers(kits: Path | None = None) -> Path:
+    """Stage both Mesa DLLs and, when kits are supplied, a fresh Yttrium SYS."""
     base = tomllib.loads(MANIFEST.read_text())
     pins = source_pins()
-    if pins["yttrium"] != base["release"]["yttrium"]:
-        raise ValueError("A kernel change requires a new signed Yttrium base package")
-    head = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=MESA, text=True
-    ).strip()
-    changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=MESA)
-    if head != pins["mesa"] or changes:
-        raise ValueError(
-            "Build from a clean Mesa checkout at the committed submodule pin"
+    if not kits and pins["yttrium"] != base["release"]["yttrium"]:
+        raise ValueError("Yttrium changed. Use python3 scripts/deploy-mesa.py package")
+    for name, repo in (("mesa", MESA), ("yttrium", YTTRIUM)):
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repo, text=True
         )
+        changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo)
+        if head.strip() != pins[name] or changes:
+            raise ValueError(f"Build from a clean {name} checkout at the committed pin")
+
+    if base["release"]["yttrium"] != pins["yttrium"]:
+        changed = subprocess.check_output(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                base["release"]["yttrium"],
+                "HEAD",
+                "--",
+                "viogpu/viogpuap",
+                "viogpu/viogpusc",
+                "viogpu/viogpu3d/viogpu3d_x64_wow64.inx",
+            ],
+            cwd=YTTRIUM,
+        )
+        if changed:
+            raise ValueError(
+                "The Windows helpers or INF changed. Rebuild the base package with the WDK."
+            )
 
     stage = MESA / "build/package"
     stage.mkdir(exist_ok=True)
@@ -75,7 +101,25 @@ def build_mesa():
         dest.write_bytes(data)
         hashes[arch] = hashlib.sha256(data).hexdigest()
 
-    # The unchanged kernel and signer belong to the approved base archive.
+    if kits:
+        log = YTTRIUM / "build/x64/yttrium.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        print(f"Building Yttrium (log: {log})…", flush=True)
+        with log.open("w") as stream:
+            result = subprocess.run(
+                [ROOT / "scripts/build-yttrium.sh", kits],
+                check=False,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+        if result.returncode:
+            raise RuntimeError(f"Yttrium build failed. See {log}")
+        kernel = (YTTRIUM / "build/x64/viogpu3d.sys").read_bytes()
+        check_architecture(kernel, "x64")
+        (stage / MEMBERS["kernel"]).write_bytes(kernel)
+        hashes["unsigned_kernel"] = hashlib.sha256(kernel).hexdigest()
+
+    # Validate the base kernel separately from the replacement before signing.
     record = {
         **pins,
         **hashes,
@@ -85,6 +129,98 @@ def build_mesa():
     }
     metadata.write_text(json.dumps(record, indent=2))
     print(f"Ready for signing: {stage}")
+    return stage
+
+
+@contextmanager
+def signing_guest(config: dict):
+    """Start the configured lab only when needed and leave existing sessions alone."""
+    lab = config.get("lab")
+    started = False
+    if lab:
+        import libvirt
+
+        lab = Path(lab).expanduser()
+        with libvirt.open(config["uri"]) as connection:
+            running = any(
+                vm.isActive() and vm.UUIDString() == config["uuid"]
+                for vm in connection.listAllDomains()
+            )
+        if not running:
+            print("Starting the signing lab…", flush=True)
+            subprocess.run(
+                [
+                    sys.executable,
+                    "syslab.py",
+                    "--qemu",
+                    "qemu",
+                    "--rate",
+                    "240000",
+                    "--disk",
+                    "ytrial",
+                ],
+                cwd=lab,
+                check=True,
+            )
+            started = True
+    try:
+        yield Guest(config, ROOT / "scripts/package-mesa.ps1")
+    finally:
+        if started:
+            subprocess.run([sys.executable, "offline.py"], cwd=lab, check=True)
+
+
+def package_release(target: dict, artifacts: Path, version: str):
+    """Build and sign a versioned release without installing it on either guest."""
+    base = tomllib.loads(MANIFEST.read_text())
+    if tuple(map(int, version.split("."))) <= tuple(
+        map(int, base["release"]["version"].split("."))
+    ):
+        raise ValueError("Choose a version newer than the base release")
+    output = artifacts / version
+    if output.exists():
+        raise FileExistsError(f"Release directory already exists: {output}")
+    archive = (artifacts / base["release"]["archive"]).read_bytes()
+    if hashlib.sha256(archive).hexdigest() != base["sha256"]["archive"]:
+        raise ValueError("Base archive SHA-256 mismatch")
+
+    if "signing" not in target:
+        raise ValueError("Configure [signing] in local.toml to build a new release")
+    signing = target["signing"]
+    stage = build_drivers(Path(signing["kits"]).expanduser())
+    build = json.loads((stage / "build.json").read_text())
+    with tempfile.TemporaryDirectory(dir=artifacts) as tmp:
+        folder = Path(tmp) / version
+        folder.mkdir()
+        with signing_guest(signing) as guest:
+            print(f"Signing {version} on {signing['domain']}…", flush=True)
+            sign_package(guest, signing["tools"], archive, stage, folder)
+        manifest = tomllib.loads((folder / "manifest.toml").read_text())
+        if (
+            manifest["release"]["version"] != version
+            or manifest["sha256"]["certificate"] != base["sha256"]["certificate"]
+            or any(manifest["sha256"][arch] != build[arch] for arch in ("x64", "x86"))
+        ):
+            raise ValueError("Signed release differs from the requested build")
+        check_package(manifest, Path(tmp))
+        folder.rename(output)
+
+
+def sign_package(guest: Guest, tools: str, archive: bytes, stage: Path, folder: Path):
+    """Send only the build inputs and retrieve the signed release, keeping the key in Windows."""
+    params = {"id": uuid.uuid4().hex, "version": folder.name, "tools": tools}
+    remote = guest.call("prepare", **params)
+    try:
+        guest.upload(remote + r"\base.zip", archive)
+        for name in ("build.json", *MEMBERS.values()):
+            guest.upload(
+                remote + "\\" + name.replace("/", "\\"), (stage / name).read_bytes()
+            )
+        release = guest.call("package", **params)
+        for name in ("manifest.toml", "signer.cer", "driver.zip"):
+            (folder / name).write_bytes(guest.download(release + "\\" + name))
+    finally:
+        guest.call("cleanup", **params)
 
 
 def package_files(package: zipfile.ZipFile) -> dict:
@@ -133,4 +269,4 @@ def check_package(manifest: dict, artifacts: Path) -> tuple[bytes, bytes]:
 
 
 if __name__ == "__main__":
-    build_mesa()
+    build_drivers()

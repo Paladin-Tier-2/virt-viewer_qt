@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Check, deploy, verify or roll back a Windows Mesa release."""
+"""Build, sign, deploy, verify or roll back Yttrium and Mesa on Windows."""
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -13,7 +14,7 @@ import uuid
 from pathlib import Path
 
 from guest_agent import Guest
-from mesa_release import MANIFEST, MEMBERS, ROOT, check_package
+from mesa_release import MANIFEST, MEMBERS, ROOT, check_package, package_release
 
 GUEST_SCRIPT = Path(__file__).with_name("mesa-guest.ps1")
 
@@ -252,12 +253,41 @@ def rollback(guest: Guest, state: dict, receipt: dict) -> int:
     return verify(restart(guest, state["boot"]), previous)
 
 
+def select_manifest(target: dict, artifacts: Path, action: str) -> dict:
+    """Use the pinned release unless local.toml selects a versioned package."""
+    base = tomllib.loads(MANIFEST.read_text())
+    version = target.get("version", base["release"]["version"])
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){3}", version)
+        or any(
+            int(part) > 65535 or str(int(part)) != part for part in version.split(".")
+        )
+    ):
+        raise ValueError("Set version to a four-part string in local.toml")
+    if version == base["release"]["version"] and action != "package":
+        return base
+
+    path = artifacts / version / "manifest.toml"
+    if action == "package" or (action == "deploy" and not path.parent.exists()):
+        package_release(target, artifacts, version)
+    selected = tomllib.loads(path.read_text())
+    if (
+        selected["release"]["version"] != version
+        or selected["sha256"]["certificate"] != base["sha256"]["certificate"]
+    ):
+        raise ValueError("Selected release version or signing certificate differs")
+    return selected
+
+
 def main(argv=None) -> int:
     """Validate local inputs before opening a guest connection for live commands."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "deploy", "verify", "rollback"])
+    parser.add_argument(
+        "action", choices=["package", "check", "deploy", "verify", "rollback"]
+    )
     parser.add_argument("--target", type=Path, default=ROOT / "drivers/local.toml")
-    parser.add_argument("--manifest", type=Path, default=MANIFEST)
+    parser.add_argument("--manifest", type=Path)
     args = parser.parse_args(argv)
     target = tomllib.loads(args.target.read_text())
     artifacts = Path(target["artifacts"]).expanduser()
@@ -271,7 +301,17 @@ def main(argv=None) -> int:
         guest = Guest(target, GUEST_SCRIPT)
         return rollback(guest, guest.call("status"), record)
 
-    manifest = tomllib.loads(args.manifest.read_text())
+    if args.manifest and args.action == "package":
+        parser.error(
+            "package uses version from local.toml and generates its own manifest"
+        )
+    if args.manifest:
+        manifest = tomllib.loads(args.manifest.read_text())
+    else:
+        action = args.action
+        if action == "deploy" and receipt.with_suffix(".pending.json").exists():
+            action = "check"
+        manifest = select_manifest(target, artifacts, action)
     if args.action == "verify":
         guest = Guest(target, GUEST_SCRIPT)
         expected = {"version": manifest["release"]["version"], **manifest["sha256"]}
@@ -281,8 +321,14 @@ def main(argv=None) -> int:
     print(
         "Local package checks passed. Windows validates signatures during installation."
     )
-    if args.action == "check":
+    if args.action in ("check", "package"):
+        print(
+            f"Release {manifest['release']['version']}: {artifacts / manifest['release']['archive']}"
+        )
         return 0
+    print(
+        f"Selected {manifest['release']['version']} for {target['domain']}", flush=True
+    )
     guest = Guest(target, GUEST_SCRIPT)
     return deploy(guest, guest.call("status"), manifest, package, receipt)
 

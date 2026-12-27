@@ -1,12 +1,48 @@
 # Run on the Windows signing machine with the WDK and SDK tools on PATH.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Base,
-    [Parameter(Mandatory)][string]$Mesa,
-    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$Base,
+    [string]$Mesa,
+    [string]$OutputDirectory,
     [version]$Version
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+# The guest agent sends the same inputs as the standalone PowerShell command.
+if ($request) {
+    if ($request.id -notmatch '^[a-f0-9]{32}$') { throw 'Invalid staging ID' }
+    $Mesa = Join-Path $env:windir "Temp\VQT$($request.id)"
+    $Base = "$Mesa\base.zip"
+    $OutputDirectory = "$Mesa\releases"
+    $Version = [version]$request.version
+    $env:Path = "$($request.tools);$env:Path"
+    switch ($request.action) {
+        'prepare' {
+            Get-Command Inf2Cat.exe, signtool.exe | Out-Null
+            New-Item -ItemType Directory -Path $Mesa | Out-Null
+            New-Item -ItemType Directory -Path "$Mesa\x64","$Mesa\x86" | Out-Null
+            return (ConvertTo-Json @{result=$Mesa} -Compress)
+        }
+        'cleanup' {
+            Remove-Item -LiteralPath $Mesa -Recurse -Force
+            return '{"result":true}'
+        }
+        'package' { break }
+        default { throw 'Unknown signing operation' }
+    }
+} elseif (!$Base -or !$Mesa -or !$OutputDirectory) {
+    throw 'Supply -Base, -Mesa and -OutputDirectory'
+}
+
+function Sign-DriverFile([string]$Path) {
+    $log = & signtool.exe sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint $Path
+    if ($LASTEXITCODE) { throw "Signing $Path failed: $log" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+        throw "Signature verification failed for $Path"
+    }
+}
 
 function Get-Digest([string]$Path) {
     # Use the same lowercase SHA-256 representation as Python's hashlib.
@@ -53,10 +89,16 @@ try {
         if ((Get-Digest "$work\$relative") -ne $build.$arch) { throw "Stale $arch DLL" }
     }
     Remove-Item -LiteralPath "$work\viogpu3d.cat" -Force
-    & Inf2Cat.exe "/driver:$work" /os:10_X64 /uselocaltime
-    if ($LASTEXITCODE) { throw 'Catalog generation failed' }
-    & signtool.exe sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint "$work\viogpu3d.cat"
-    if ($LASTEXITCODE) { throw 'Catalog signing failed' }
+    if ($build.unsigned_kernel) {
+        Copy-Item -LiteralPath "$Mesa\viogpu3d.sys" -Destination "$work\viogpu3d.sys" -Force
+        if ((Get-Digest "$work\viogpu3d.sys") -ne $build.unsigned_kernel) { throw 'Stale kernel' }
+        # The catalog must cover the signed SYS, whose bytes differ from the build.
+        Sign-DriverFile "$work\viogpu3d.sys"
+        $kernel = Get-Digest "$work\viogpu3d.sys"
+    }
+    $log = & Inf2Cat.exe "/driver:$work" /os:10_X64 /uselocaltime
+    if ($LASTEXITCODE) { throw "Catalog generation failed: $log" }
+    Sign-DriverFile "$work\viogpu3d.cat"
 
     New-Item -ItemType Directory -Path $out | Out-Null
     Compress-Archive -Path "$work\*" -DestinationPath "$out\driver.zip"
@@ -77,7 +119,8 @@ x64 = "$($build.x64)"
 x86 = "$($build.x86)"
 certificate = "$(Get-Digest "$out\signer.cer")"
 "@ | Set-Content -LiteralPath "$out\manifest.toml" -Encoding ASCII
-    Write-Output "Signed release: $out"
+    if ($request) { ConvertTo-Json @{result=$out} -Compress }
+    else { Write-Output "Signed release: $out" }
 } finally {
     if (Test-Path $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

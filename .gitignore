@@ -1,4 +1,5 @@
 /build/
+/drivers/local.toml
 **/__pycache__/**
 .agents.md
 .directory

@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path, PureWindowsPath
@@ -15,6 +16,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import mesa_release
+from guest_agent import Guest
 
 spec = importlib.util.spec_from_file_location("deploy", SCRIPTS / "deploy-mesa.py")
 tool = importlib.util.module_from_spec(spec)
@@ -254,6 +256,70 @@ class ViewerGuard(unittest.TestCase):
             link.return_value = "socket:[43]"
             with self.assertRaisesRegex(RuntimeError, "Close the viewer"):
                 tool.check_viewer_closed(guest)
+
+
+class ReleaseSelection(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.version = "1.0.0.2"
+        self.target = {"version": self.version}
+        self.manifest = self.folder / "base.toml"
+        self.manifest.write_text(
+            '[release]\nversion = "1.0.0.1"\n[sha256]\ncertificate = "trusted"\n'
+        )
+        self.enterContext(patch.object(tool, "MANIFEST", self.manifest))
+
+    def create_release(self, target, artifacts, version):
+        """Stand in for the signer writing a new versioned manifest."""
+        folder = artifacts / version
+        folder.mkdir()
+        text = self.manifest.read_text().replace("1.0.0.1", version)
+        (folder / "manifest.toml").write_text(text)
+
+    def test_build_once_and_reuse(self):
+        with patch.object(
+            tool, "package_release", side_effect=self.create_release
+        ) as build:
+            for action in ("deploy", "check", "verify", "deploy"):
+                selected = tool.select_manifest(self.target, self.folder, action)
+                self.assertEqual(selected["release"]["version"], self.version)
+            build.assert_called_once_with(self.target, self.folder, self.version)
+
+    def test_no_build_during_checks_or_for_invalid_versions(self):
+        with patch.object(tool, "package_release") as build:
+            self.assertEqual(
+                tool.select_manifest({}, self.folder, "deploy"),
+                tomllib.loads(self.manifest.read_text()),
+            )
+            for action in ("check", "verify"):
+                with self.assertRaises(FileNotFoundError):
+                    tool.select_manifest(self.target, self.folder, action)
+            for version in ("../escape", "1.0.2", "1.0.0.65536", "1.0.0.02", 123):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    tool.select_manifest({"version": version}, self.folder, "deploy")
+            build.assert_not_called()
+
+    def test_wrong_version_or_certificate_is_rejected(self):
+        self.create_release(self.target, self.folder, self.version)
+        path = self.folder / self.version / "manifest.toml"
+        original = path.read_text()
+        for value in (self.version, "trusted"):
+            path.write_text(original.replace(value, "other"))
+            with self.assertRaises(ValueError):
+                tool.select_manifest(self.target, self.folder, "deploy")
+
+    def test_short_download_closes_guest_file(self):
+        guest = Mock()
+        guest.agent.side_effect = [
+            42,
+            {"buf-b64": "YQ==", "count": 2, "eof": True},
+            None,
+        ]
+        with self.assertRaisesRegex(OSError, "Incomplete download"):
+            Guest.download(guest, "driver.zip")
+        guest.agent.assert_called_with("file-close", handle=42)
 
 
 class Release(unittest.TestCase):
