@@ -65,6 +65,12 @@ Use these questions to guide design, implementation and review. Before calling d
 2. **Can I independently verify that the correct binaries are running?** Provide a separate verification command that checks installed binaries and running applications against the release manifest. A matching version alone is insufficient. Report missing evidence explicitly.
 3. **Can I understand and maintain the deployment tooling six months from now?** Explain the architecture and decisions in the guide, keep executable logic in scripts and release metadata in the manifest, and document how to test changes without touching production. No step should depend on chat history.
 
+## Code review
+
+- Before committing a non-trivial change, ask Agy for an independent, read-only review of the focused diff and its tests.
+- Explicitly select the mid-tier model (currently Gemini Neon) at XHigh effort with `agy --model gemini-4-neon-xhigh --effort xhigh --mode plan -p "$review_prompt"`. If the model ID changes, check `agy models` and report any unavailable setting instead of silently using the default.
+- Ask for concrete bugs, regressions and missing tests with file and line references. Check each finding against the code, fix confirmed issues and rerun the affected tests.
+
 ## Git
 
 - Prefer small, logically separated commits.
