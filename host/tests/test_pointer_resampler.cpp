@@ -94,6 +94,28 @@ void testClickSnapAndLowRefreshPassThrough() {
     CHECK(low.onMove(10.0, 10.0, Ms(10)).has_value());
     const auto m1 = low.onMove(24.0, 10.0, Ms(17));
     CHECK(m1.has_value() && m1->x == 24.0 && !low.needsTick());
+
+    // Slow pointer intervals (20 ms) on a 60 Hz display (16.33 ms > 16 ms cap)
+    // must stay pass-through instead of triggering an invalid delay clamp.
+    PointerResampler slow;
+    slow.setOutputPeriodNs(16'333'333ULL);
+    CHECK(slow.onMove(10.0, 10.0, Ms(10)).has_value());
+    const auto m2 = slow.onMove(24.0, 10.0, Ms(30));
+    CHECK(m2.has_value() && m2->x == 24.0 && !slow.needsTick());
+    CHECK(!slow.onTick(Ms(46)).has_value());
+
+    // Switching from 240 Hz resampling to 60 Hz mid-motion stops ticks cleanly,
+    // even when inputPeriodNs_ exceeds the 60 Hz output period.
+    PointerResampler switched;
+    switched.setOutputPeriodNs(4'083'333ULL);
+    CHECK(switched.onMove(50.0, 50.0, Ms(10)).has_value());
+    CHECK(!switched.onMove(70.0, 50.0, Ms(30)).has_value());
+    CHECK(switched.needsTick());
+    switched.setOutputPeriodNs(16'333'333ULL);
+    CHECK(!switched.needsTick());
+    CHECK(!switched.onTick(Ms(46)).has_value());
+    const auto m3 = switched.onMove(90.0, 50.0, Ms(50));
+    CHECK(m3.has_value() && m3->x == 90.0 && !switched.needsTick());
 }
 
 } // namespace

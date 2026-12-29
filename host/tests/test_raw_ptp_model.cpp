@@ -313,6 +313,25 @@ void testFastPadAndLowRefreshStayPassThrough() {
         CHECK(model.onSync(slots, true, Ms(17)).size() == 1);
         CHECK(!model.needsResampleTick());
     }
+
+    // Slow 20 ms intervals on 60 Hz (16.33 ms > 16 ms cap) must also stay
+    // pass-through instead of triggering an invalid delay clamp.
+    {
+        RawPtpModel model(g15Geometry());
+        model.setOutputPeriodNs(16'333'333ULL);
+        RawSlotSnapshot slots{};
+        slots[0] = RawSlot{true, 1, 1500, 1200};
+        slots[1] = RawSlot{true, 2, 2000, 1200};
+        CHECK(model.onSync(slots, true, Ms(10)).size() == 1);
+        slots[0].x += 310;
+        slots[1].x += 310;
+        CHECK(model.onSync(slots, true, Ms(30)).size() == 1);
+        CHECK(!model.needsResampleTick());
+        CHECK(model.onTick(Ms(46)).empty());
+        slots[0] = {};
+        slots[1] = {};
+        CHECK(model.onSync(slots, true, Ms(50)).size() == 1);
+    }
 }
 
 } // namespace

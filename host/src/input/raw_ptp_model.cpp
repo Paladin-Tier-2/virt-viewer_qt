@@ -41,13 +41,14 @@ void RawPtpModel::setOutputPeriodNs(std::uint64_t periodNs) noexcept {
 }
 
 bool RawPtpModel::resamplingEnabled() const noexcept {
-    return outputPeriodNs_ > 0 && inputPeriodNs_ > outputPeriodNs_;
+    return outputPeriodNs_ > 0 && outputPeriodNs_ < MaxResampleDelayNs &&
+           inputPeriodNs_ > outputPeriodNs_;
 }
 
 std::uint64_t RawPtpModel::resampleDelayNs() const noexcept {
     // Cover normal 1-interval hardware jitter (+25%) without extrapolating.
     const std::uint64_t delay = inputPeriodNs_ + inputPeriodNs_ / 4ULL;
-    return std::clamp(delay, outputPeriodNs_, MaxResampleDelayNs);
+    return std::clamp(delay, outputPeriodNs_, std::max(outputPeriodNs_, MaxResampleDelayNs));
 }
 
 bool RawPtpModel::needsResampleTick() const noexcept {

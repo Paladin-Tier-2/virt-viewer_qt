@@ -26,12 +26,13 @@ void PointerResampler::setOutputPeriodNs(std::uint64_t periodNs) noexcept {
 }
 
 bool PointerResampler::resamplingEnabled() const noexcept {
-    return outputPeriodNs_ > 0 && inputPeriodNs_ > outputPeriodNs_ + PeriodMarginNs;
+    return outputPeriodNs_ > 0 && outputPeriodNs_ < MaxResampleDelayNs &&
+           inputPeriodNs_ > outputPeriodNs_ + PeriodMarginNs;
 }
 
 std::uint64_t PointerResampler::resampleDelayNs() const noexcept {
     const std::uint64_t delay = inputPeriodNs_ + inputPeriodNs_ / 4ULL;
-    return std::clamp(delay, outputPeriodNs_, MaxResampleDelayNs);
+    return std::clamp(delay, outputPeriodNs_, std::max(outputPeriodNs_, MaxResampleDelayNs));
 }
 
 bool PointerResampler::needsTick() const noexcept {
