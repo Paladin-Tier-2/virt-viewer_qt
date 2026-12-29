@@ -29,9 +29,11 @@ target_link_libraries(vqt_core PRIVATE PkgConfig::GIO PkgConfig::PIXMAN)
 add_library(vqt_presentation STATIC
     host/src/display/presentation_feedback.cpp
     host/src/input/pointer_confinement.cpp
+    host/src/clipboard/qt_clipboard.cpp
+    host/src/clipboard/wayland_clipboard.cpp
 )
 target_include_directories(vqt_presentation PUBLIC host/src)
-target_link_libraries(vqt_presentation PRIVATE Qt6::Gui)
+target_link_libraries(vqt_presentation PRIVATE vqt_core Qt6::Gui)
 option(VQT_WAYLAND_PRESENTATION "Use Wayland presentation timing when available" ON)
 if(UNIX AND NOT APPLE)
     pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
@@ -42,6 +44,7 @@ if(UNIX AND NOT APPLE)
     find_path(VQT_QPA_INCLUDE qpa/qplatformnativeinterface.h
         HINTS ${gui_includes} "$ENV{HOME}/.local/include/qt6/QtGui" PATH_SUFFIXES "${Qt6Gui_VERSION}/QtGui")
     set(constraints "${PROTOCOLS_DIR}/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml")
+    set(data_control "${PROTOCOLS_DIR}/staging/ext-data-control/ext-data-control-v1.xml")
     if(WAYLAND_FOUND AND WAYLAND_SCANNER AND VQT_QPA_INCLUDE AND
        Qt6Gui_VERSION VERSION_GREATER_EQUAL 6.7 AND EXISTS "${constraints}")
         enable_language(C)
@@ -53,6 +56,20 @@ if(UNIX AND NOT APPLE)
         target_include_directories(vqt_presentation PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VQT_QPA_INCLUDE})
         target_compile_definitions(vqt_presentation PRIVATE VQT_POINTER_CONSTRAINTS)
         target_link_libraries(vqt_presentation PRIVATE PkgConfig::WAYLAND)
+    endif()
+    if(WAYLAND_FOUND AND WAYLAND_SCANNER AND VQT_QPA_INCLUDE AND
+       Qt6Gui_VERSION VERSION_GREATER_EQUAL 6.7 AND EXISTS "${data_control}")
+        enable_language(C)
+        add_custom_command(OUTPUT ext-data-control-client.h ext-data-control.c
+            COMMAND ${WAYLAND_SCANNER} client-header ${data_control} ext-data-control-client.h
+            COMMAND ${WAYLAND_SCANNER} private-code ${data_control} ext-data-control.c
+            DEPENDS "${data_control}" VERBATIM)
+        target_sources(vqt_presentation PRIVATE ext-data-control-client.h ext-data-control.c)
+        target_include_directories(vqt_presentation PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VQT_QPA_INCLUDE})
+        target_compile_definitions(vqt_presentation PRIVATE VQT_WAYLAND_DATA_CONTROL)
+        target_link_libraries(vqt_presentation PRIVATE PkgConfig::WAYLAND)
+        set(VQT_HAS_WAYLAND_DATA_CONTROL ON)
+        message(STATUS "Wayland async data-control clipboard enabled")
     endif()
     if(VQT_WAYLAND_PRESENTATION AND WAYLAND_FOUND AND WAYLAND_SCANNER AND EXISTS "${protocol}" AND VQT_QPA_INCLUDE)
         enable_language(C)
@@ -121,6 +138,18 @@ foreach(target IN ITEMS vqt_core vqt_host virt-viewer-qt)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
+set(VQT_PRESENTATION_CXX_SOURCES
+    host/src/display/presentation_feedback.cpp
+    host/src/input/pointer_confinement.cpp
+    host/src/clipboard/qt_clipboard.cpp
+    host/src/clipboard/wayland_clipboard.cpp
+)
+if(MSVC)
+    set_source_files_properties(${VQT_PRESENTATION_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS /W4)
+else()
+    set_source_files_properties(${VQT_PRESENTATION_CXX_SOURCES}
+        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wpedantic")
+endif()
 
 include(cmake/Install.cmake)
 

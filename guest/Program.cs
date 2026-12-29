@@ -16,12 +16,31 @@ namespace Win10Bridge
                 ConfigureTrace();
                 Trace.TraceInformation("Guest agent starting in session "
                                        + Process.GetCurrentProcess().SessionId);
-                using (var agent = new GuestAgent())
-                using (var clipboard = new ClipboardSync(agent.SendClipboard))
+                var agent = new GuestAgent();
+                try
                 {
-                    agent.ClipboardReceived += clipboard.ApplyFromHost;
-                    agent.Start();
-                    Application.Run();
+                    using (var clipboard = new ClipboardSync(agent.SendClipboard))
+                    {
+                        agent.ClipboardReceived += clipboard.ApplyFromHost;
+                        agent.Connected += clipboard.OnTransportConnected;
+                        agent.Disconnected += clipboard.OnTransportDisconnected;
+                        try
+                        {
+                            agent.Start();
+                            Application.Run();
+                        }
+                        finally
+                        {
+                            agent.ClipboardReceived -= clipboard.ApplyFromHost;
+                            agent.Connected -= clipboard.OnTransportConnected;
+                            agent.Disconnected -= clipboard.OnTransportDisconnected;
+                            agent.Dispose();
+                        }
+                    }
+                }
+                finally
+                {
+                    agent.Dispose();
                 }
             }
             catch (System.ComponentModel.Win32Exception error)

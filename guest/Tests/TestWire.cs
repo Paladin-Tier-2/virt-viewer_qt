@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using Win10Bridge;
 
 internal static class TestWire
@@ -49,6 +50,83 @@ internal static class TestWire
         frame[5] = 1;
         Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
               == DecodeStatus.Invalid && consumed == 0, "Retired gesture message ID");
+
+        frame = Wire.Encode(WireMessage.ClipboardCaps(Wire.FeatureLazy, true));
+        Check(frame[5] == 4 && frame.Length == Wire.HeaderSize + Wire.ControlSize, "Caps header");
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Success && consumed == frame.Length
+              && message.Type == WireMessageType.ClipboardCaps
+              && message.Features == Wire.FeatureLazy && message.Ack, "Caps round trip");
+        frame[16] = 2;
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Caps invalid ack");
+
+        frame = Wire.Encode(WireMessage.ClipboardOffer(7, Wire.FormatMask));
+        Check(frame[5] == 5, "Offer header");
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Success && message.Type == WireMessageType.ClipboardOffer
+              && message.Generation == 7 && message.Formats == Wire.FormatMask, "Offer round trip");
+        frame[16] = 0x80;
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Offer unknown format bit");
+
+        frame = Wire.Encode(WireMessage.ClipboardRequest(7, Wire.FormatImagePng));
+        Check(frame[5] == 6, "Request header");
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Success && message.Type == WireMessageType.ClipboardRequest
+              && message.Generation == 7 && message.Formats == Wire.FormatImagePng,
+              "Request round trip");
+        frame[16] = Wire.FormatMask;
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Request multiple formats");
+
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        frame = Wire.Encode(WireMessage.ClipboardData(7, Wire.FormatText, WireDataStatus.Ok, utf8));
+        Check(frame[5] == 7, "Data header");
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Success && message.Type == WireMessageType.ClipboardData
+              && message.Generation == 7 && message.Formats == Wire.FormatText
+              && message.Status == WireDataStatus.Ok
+              && Encoding.UTF8.GetString(message.Data) == text, "Data text round trip");
+
+        frame = Wire.Encode(WireMessage.ClipboardData(
+            7, Wire.FormatImagePng, WireDataStatus.Unavailable, new byte[0]));
+        Check(frame[5] == 7 && Wire.TryDecode(frame, 0, frame.Length, out message, out consumed)
+              == DecodeStatus.Success && message.Status == WireDataStatus.Unavailable
+              && message.Data.Length == 0, "Data unavailable round trip");
+
+        // Negative decode boundary checks for control and data frames.
+        byte[] shortCaps = new byte[Wire.HeaderSize + 4];
+        Buffer.BlockCopy(Wire.Encode(WireMessage.ClipboardCaps(Wire.FeatureLazy, false)), 0,
+                         shortCaps, 0, shortCaps.Length);
+        shortCaps[8] = 4;
+        Check(Wire.TryDecode(shortCaps, 0, shortCaps.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Short control frame");
+
+        byte[] badStatus = Wire.Encode(WireMessage.ClipboardData(
+            7, Wire.FormatText, WireDataStatus.Unavailable, new byte[0]));
+        badStatus[17] = 2;
+        Check(Wire.TryDecode(badStatus, 0, badStatus.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Unknown data status");
+
+        byte[] nonEmptyUnavail = Wire.Encode(WireMessage.ClipboardData(
+            7, Wire.FormatText, WireDataStatus.Ok, utf8));
+        nonEmptyUnavail[17] = (byte)WireDataStatus.Unavailable;
+        Check(Wire.TryDecode(nonEmptyUnavail, 0, nonEmptyUnavail.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Non-empty unavailable data");
+
+        byte[] badUtf8Data = Wire.Encode(WireMessage.ClipboardData(
+            7, Wire.FormatText, WireDataStatus.Ok, utf8));
+        badUtf8Data[18] = 0xff;
+        Check(Wire.TryDecode(badUtf8Data, 0, badUtf8Data.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Invalid UTF-8 in ClipboardData");
+
+        byte[] badPngData = Wire.Encode(WireMessage.ClipboardData(
+            7, Wire.FormatImagePng, WireDataStatus.Ok, png));
+        badPngData[18] = 0;
+        Check(Wire.TryDecode(badPngData, 0, badPngData.Length, out message, out consumed)
+              == DecodeStatus.Invalid, "Invalid PNG in ClipboardData");
+
         Console.WriteLine("Clipboard wire tests passed.");
     }
 }

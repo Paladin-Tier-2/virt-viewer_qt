@@ -16,13 +16,15 @@ namespace Win10Bridge
         private const uint GenericWrite = 0x40000000;
         private const uint OpenExisting = 3;
         private const uint FileFlagOverlapped = 0x40000000;
+        private const int InitialReadBufferSize = 64 * 1024;
         private readonly BlockingCollection<byte[]> outgoing_ =
-            new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>(), 4);
+            new BlockingCollection<byte[]>(new ConcurrentQueue<byte[]>(), 16);
         private readonly object streamLock_ = new object();
         private readonly Thread readerThread_;
         private readonly Thread writerThread_;
         private FileStream activeStream_;
         private volatile bool stopping_;
+        private int disposed_;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFile(
@@ -41,6 +43,8 @@ namespace Win10Bridge
         }
 
         public event Action<WireMessage> ClipboardReceived;
+        public event Action Connected;
+        public event Action Disconnected;
 
         public void Start()
         {
@@ -48,7 +52,7 @@ namespace Win10Bridge
             writerThread_.Start();
         }
 
-        public void SendClipboard(WireMessage message)
+        public bool SendClipboard(WireMessage message)
         {
             byte[] frame;
             try
@@ -58,17 +62,26 @@ namespace Win10Bridge
             catch (ArgumentException error)
             {
                 Trace.TraceWarning("Clipboard frame was rejected: " + error.Message);
-                return;
+                return false;
             }
 
-            if (GetActiveStream() == null)
+            if (stopping_ || GetActiveStream() == null)
             {
                 Trace.TraceWarning("Clipboard update was not sent because the serial bridge is offline");
-                return;
+                return false;
             }
-            if (!outgoing_.TryAdd(frame))
+            try
             {
-                Trace.TraceWarning("Clipboard update was not sent because the serial write queue is full");
+                if (!outgoing_.TryAdd(frame))
+                {
+                    Trace.TraceWarning("Clipboard update was not sent because the serial write queue is full");
+                    return false;
+                }
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
             }
         }
 
@@ -82,6 +95,11 @@ namespace Win10Bridge
                     stream = OpenDevice();
                     SetActiveStream(stream);
                     Trace.TraceInformation("Connected to " + DevicePath);
+                    Action connected = Connected;
+                    if (connected != null)
+                    {
+                        connected();
+                    }
                     ReadFrames(stream);
                 }
                 catch (Win32Exception error)
@@ -142,13 +160,18 @@ namespace Win10Bridge
 
         private void ReadFrames(FileStream stream)
         {
-            byte[] buffer = new byte[Wire.HeaderSize + Wire.MaxPngBytes];
+            byte[] buffer = new byte[InitialReadBufferSize];
             int buffered = 0;
             while (!stopping_)
             {
                 if (buffered == buffer.Length)
                 {
-                    throw new InvalidDataException("A serial frame exceeded its maximum size");
+                    if (buffer.Length >= Wire.MaxFrameSize)
+                    {
+                        throw new InvalidDataException("A serial frame exceeded its maximum size");
+                    }
+                    int nextSize = Math.Min(Wire.MaxFrameSize, buffer.Length * 2);
+                    Array.Resize(ref buffer, nextSize);
                 }
 
                 IAsyncResult pendingRead = stream.BeginRead(
@@ -183,25 +206,26 @@ namespace Win10Bridge
                 if (consumed != 0)
                 {
                     buffered -= consumed;
-                    Buffer.BlockCopy(buffer, consumed, buffer, 0, buffered);
+                    if (buffered > 0)
+                    {
+                        Buffer.BlockCopy(buffer, consumed, buffer, 0, buffered);
+                    }
+                    else if (buffer.Length > InitialReadBufferSize)
+                    {
+                        // Release temporary growth after large PNG frames.
+                        buffer = new byte[InitialReadBufferSize];
+                    }
                 }
             }
         }
 
         private void HandleMessage(WireMessage message)
         {
-            if (message.Type == WireMessageType.ClipboardTextUtf8
-                || message.Type == WireMessageType.ClipboardImagePng)
+            Action<WireMessage> handler = ClipboardReceived;
+            if (handler != null)
             {
-                Action<WireMessage> handler = ClipboardReceived;
-                if (handler != null)
-                {
-                    handler(message);
-                }
-                return;
+                handler(message);
             }
-
-            throw new InvalidDataException("The host sent an unsupported VQT1 message");
         }
 
         private void WriteLoop()
@@ -265,18 +289,32 @@ namespace Win10Bridge
             {
                 return;
             }
+            bool wasActive;
             lock (streamLock_)
             {
-                if (stream == activeStream_)
+                wasActive = stream == activeStream_;
+                if (wasActive)
                 {
                     activeStream_ = null;
                 }
                 stream.Dispose();
             }
+            if (wasActive)
+            {
+                Action disconnected = Disconnected;
+                if (disconnected != null)
+                {
+                    disconnected();
+                }
+            }
         }
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref disposed_, 1) != 0)
+            {
+                return;
+            }
             stopping_ = true;
             outgoing_.CompleteAdding();
             CloseStream(GetActiveStream());

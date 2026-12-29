@@ -10,8 +10,13 @@
 namespace {
 
 using vqt::wire::Bytes;
+using vqt::wire::ClipboardCaps;
+using vqt::wire::ClipboardData;
 using vqt::wire::ClipboardImagePng;
+using vqt::wire::ClipboardOffer;
+using vqt::wire::ClipboardRequest;
 using vqt::wire::ClipboardTextUtf8;
+using vqt::wire::DataStatus;
 using vqt::wire::DecodeResult;
 using vqt::wire::EncodeResult;
 using vqt::wire::FrameError;
@@ -119,11 +124,120 @@ void testClipboardBoundaryValidation() {
     expectError(vqt::wire::decodeFrame(oversizedTextHeader), FrameError::PayloadTooLarge);
 }
 
+void testLazyControlAndDataFrames() {
+    const auto capsBytes = encode(ClipboardCaps{vqt::wire::FeatureLazy, true});
+    CHECK(capsBytes[5] == 4 && capsBytes.size() == vqt::wire::HeaderSize + vqt::wire::ControlSize);
+    const auto decodedCaps = vqt::wire::decodeFrame(capsBytes);
+    CHECK(std::holds_alternative<vqt::wire::DecodedFrame>(decodedCaps));
+    CHECK((std::get<ClipboardCaps>(std::get<vqt::wire::DecodedFrame>(decodedCaps).message) ==
+           ClipboardCaps{vqt::wire::FeatureLazy, true}));
+
+    auto badAck = capsBytes;
+    badAck[16]  = 2;
+    expectError(vqt::wire::decodeFrame(badAck), FrameError::InvalidPayload);
+
+    const auto offerBytes   = encode(ClipboardOffer{42, vqt::wire::FormatMask});
+    const auto decodedOffer = vqt::wire::decodeFrame(offerBytes);
+    CHECK(std::holds_alternative<vqt::wire::DecodedFrame>(decodedOffer));
+    CHECK((std::get<ClipboardOffer>(std::get<vqt::wire::DecodedFrame>(decodedOffer).message) ==
+           ClipboardOffer{42, vqt::wire::FormatMask}));
+    expectEncodeError(vqt::wire::encodeFrame(ClipboardOffer{1, 0x80}), FrameError::InvalidPayload);
+
+    const auto reqBytes   = encode(ClipboardRequest{42, vqt::wire::FormatImagePng});
+    const auto decodedReq = vqt::wire::decodeFrame(reqBytes);
+    CHECK(std::holds_alternative<vqt::wire::DecodedFrame>(decodedReq));
+    CHECK((std::get<ClipboardRequest>(std::get<vqt::wire::DecodedFrame>(decodedReq).message) ==
+           ClipboardRequest{42, vqt::wire::FormatImagePng}));
+    expectEncodeError(vqt::wire::encodeFrame(ClipboardRequest{1, vqt::wire::FormatMask}),
+                      FrameError::InvalidPayload);
+    expectEncodeError(vqt::wire::encodeFrame(ClipboardRequest{1, 0}), FrameError::InvalidPayload);
+
+    const Bytes png{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x01};
+    const ClipboardData okData{42, vqt::wire::FormatImagePng, DataStatus::Ok, png};
+    const auto okBytes   = encode(okData);
+    const auto decodedOk = vqt::wire::decodeFrame(okBytes);
+    CHECK(std::holds_alternative<vqt::wire::DecodedFrame>(decodedOk));
+    CHECK(
+        (std::get<ClipboardData>(std::get<vqt::wire::DecodedFrame>(decodedOk).message) == okData));
+
+    const ClipboardData unavail{42, vqt::wire::FormatText, DataStatus::Unavailable, {}};
+    const auto unavailBytes   = encode(unavail);
+    const auto decodedUnavail = vqt::wire::decodeFrame(unavailBytes);
+    CHECK(std::holds_alternative<vqt::wire::DecodedFrame>(decodedUnavail));
+    CHECK((std::get<ClipboardData>(std::get<vqt::wire::DecodedFrame>(decodedUnavail).message) ==
+           unavail));
+
+    expectEncodeError(vqt::wire::encodeFrame(
+                          ClipboardData{1, vqt::wire::FormatText, DataStatus::Unavailable, {1}}),
+                      FrameError::InvalidPayload);
+    expectEncodeError(
+        vqt::wire::encodeFrame(ClipboardData{1, vqt::wire::FormatImagePng, DataStatus::Ok, {1, 2}}),
+        FrameError::InvalidPng);
+    expectEncodeError(
+        vqt::wire::encodeFrame(ClipboardData{1, vqt::wire::FormatText, DataStatus::Ok, {0xff}}),
+        FrameError::InvalidUtf8);
+    expectEncodeError(
+        vqt::wire::encodeFrame(ClipboardData{1, vqt::wire::FormatText, DataStatus::Ok,
+                                             Bytes(vqt::wire::MaxTextBytes + 1, 'a')}),
+        FrameError::PayloadTooLarge);
+
+    // Negative decode checks for malformed control and data frames on the wire.
+    auto shortCaps = capsBytes;
+    writeU32(shortCaps, 8, static_cast<std::uint32_t>(vqt::wire::ControlSize - 1));
+    shortCaps.pop_back();
+    expectError(vqt::wire::decodeFrame(shortCaps), FrameError::InvalidPayload);
+
+    auto badOfferMask = offerBytes;
+    badOfferMask[16]  = 0x80;
+    expectError(vqt::wire::decodeFrame(badOfferMask), FrameError::InvalidPayload);
+
+    auto badReqFormat = reqBytes;
+    badReqFormat[16]  = vqt::wire::FormatMask;
+    expectError(vqt::wire::decodeFrame(badReqFormat), FrameError::InvalidPayload);
+
+    auto shortData = unavailBytes;
+    writeU32(shortData, 8, static_cast<std::uint32_t>(vqt::wire::DataHeaderSize - 1));
+    shortData.pop_back();
+    expectError(vqt::wire::decodeFrame(shortData), FrameError::InvalidPayload);
+
+    auto badStatus = unavailBytes;
+    badStatus[17]  = 2;
+    expectError(vqt::wire::decodeFrame(badStatus), FrameError::InvalidPayload);
+
+    auto nonEmptyUnavail = unavailBytes;
+    writeU32(nonEmptyUnavail, 8, static_cast<std::uint32_t>(vqt::wire::DataHeaderSize + 1));
+    nonEmptyUnavail.push_back(0x42);
+    expectError(vqt::wire::decodeFrame(nonEmptyUnavail), FrameError::InvalidPayload);
+
+    auto badUtf8Data = encode(ClipboardData{42, vqt::wire::FormatText, DataStatus::Ok, {'o', 'k'}});
+    badUtf8Data[vqt::wire::HeaderSize + vqt::wire::DataHeaderSize] = 0xff;
+    expectError(vqt::wire::decodeFrame(badUtf8Data), FrameError::InvalidUtf8);
+
+    auto badPngData                                               = okBytes;
+    badPngData[vqt::wire::HeaderSize + vqt::wire::DataHeaderSize] = 0x00;
+    expectError(vqt::wire::decodeFrame(badPngData), FrameError::InvalidPng);
+
+    auto oversizedPngDataHeader = okBytes;
+    writeU32(oversizedPngDataHeader, 8,
+             static_cast<std::uint32_t>(vqt::wire::DataHeaderSize + vqt::wire::MaxPngBytes + 1));
+    oversizedPngDataHeader.resize(vqt::wire::HeaderSize);
+    expectError(vqt::wire::decodeFrame(oversizedPngDataHeader), FrameError::PayloadTooLarge);
+
+    auto oversizedTextData =
+        encode(ClipboardData{42, vqt::wire::FormatText, DataStatus::Ok, {'a'}});
+    writeU32(oversizedTextData, 8,
+             static_cast<std::uint32_t>(vqt::wire::DataHeaderSize + vqt::wire::MaxTextBytes + 1));
+    oversizedTextData.resize(
+        vqt::wire::HeaderSize + vqt::wire::DataHeaderSize + vqt::wire::MaxTextBytes + 1, 'a');
+    expectError(vqt::wire::decodeFrame(oversizedTextData), FrameError::PayloadTooLarge);
+}
+
 void run() {
     testClipboardRoundTrips();
     testConcatenatedFramesAndIncompleteInput();
     testBadHeaderRejection();
     testClipboardBoundaryValidation();
+    testLazyControlAndDataFrames();
 }
 
 } // namespace

@@ -1,20 +1,16 @@
 #include "clipboard/bridge_client.hpp"
 
-#include <QBuffer>
-#include <QByteArrayView>
-#include <QClipboard>
-#include <QCryptographicHash>
 #include <QDebug>
-#include <QGuiApplication>
 #include <QHostAddress>
-#include <QImage>
-#include <QImageReader>
 #include <QLocalSocket>
-#include <QMimeData>
+#include <QPointer>
 #include <QTcpSocket>
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <utility>
 #include <variant>
 
 namespace vqt {
@@ -22,51 +18,44 @@ namespace {
 
 constexpr quint16 BridgePort         = 47291;
 constexpr int ReconnectIntervalMs    = 1000;
+constexpr int GuestFetchTimeoutMs    = 3000;
 constexpr qsizetype ReadChunkSize    = 64 * 1024;
-constexpr qsizetype MaximumFrameSize = static_cast<qsizetype>(wire::HeaderSize + wire::MaxPngBytes);
+constexpr qsizetype MaximumFrameSize = static_cast<qsizetype>(wire::MaxFrameSize);
 constexpr qint64 MaximumQueuedBytes  = 32LL * 1024LL * 1024LL;
 
-bool imageWithinLimit(const QSize &size) {
-    return size.width() > 0 && size.height() > 0 &&
-           static_cast<std::uint64_t>(size.width()) * static_cast<std::uint64_t>(size.height()) <=
-               wire::MaxImagePixels;
-}
-
-void addU32(QCryptographicHash &hash, std::uint32_t value) {
-    for (int shift = 0; shift < 32; shift += 8) {
-        const char byte = static_cast<char>(value >> shift);
-        hash.addData(QByteArrayView(&byte, 1));
-    }
-}
-
-void addImageDimensions(QCryptographicHash &hash, int width, int height) {
-    addU32(hash, static_cast<std::uint32_t>(width));
-    addU32(hash, static_cast<std::uint32_t>(height));
+bool debugEnabled() {
+    static const bool enabled = qEnvironmentVariableIsSet("VQT_CLIPBOARD_DEBUG");
+    return enabled;
 }
 
 } // namespace
 
-BridgeClient::BridgeClient(QObject *parent)
-    : QObject(parent), clipboard_(QGuiApplication::clipboard()) {}
+BridgeClient::BridgeClient(std::unique_ptr<HostClipboard> host, QObject *parent)
+    : QObject(parent), host_(host ? std::move(host) : createHostClipboard(this)) {
+    if (host_ && host_->parent() == nullptr) {
+        host_->setParent(this);
+    }
+}
 
 BridgeClient::~BridgeClient() {
-    if (clipboard_ != nullptr) {
-        clipboard_->disconnect(this);
-    }
+    destroying_ = true;
     if (localSocket_ != nullptr) {
         localSocket_->disconnect(this);
     }
     if (tcpSocket_ != nullptr) {
         tcpSocket_->disconnect(this);
     }
+    clearGuestOfferState(true);
+    host_.reset();
 }
 
-std::unique_ptr<BridgeClient> BridgeClient::fromFd(UniqueFd fd, QObject *parent) {
+std::unique_ptr<BridgeClient> BridgeClient::fromFd(UniqueFd fd, QObject *parent,
+                                                   std::unique_ptr<HostClipboard> host) {
     if (!fd) {
         return nullptr;
     }
 
-    std::unique_ptr<BridgeClient> client(new BridgeClient(parent));
+    std::unique_ptr<BridgeClient> client(new BridgeClient(std::move(host), parent));
     auto *raw         = client.get();
     raw->localSocket_ = new QLocalSocket(raw);
     raw->localSocket_->setReadBufferSize(MaximumFrameSize);
@@ -81,7 +70,7 @@ std::unique_ptr<BridgeClient> BridgeClient::fromFd(UniqueFd fd, QObject *parent)
 
     connect(raw->localSocket_, &QLocalSocket::readyRead, raw, [raw] { raw->readAvailable(); });
     connect(raw->localSocket_, &QLocalSocket::disconnected, raw, [raw] {
-        raw->incoming_.clear();
+        raw->onTransportDisconnected();
         qInfo() << "Disconnected from QEMU D-Bus clipboard chardev";
     });
     connect(raw->localSocket_, &QLocalSocket::errorOccurred, raw,
@@ -92,12 +81,14 @@ std::unique_ptr<BridgeClient> BridgeClient::fromFd(UniqueFd fd, QObject *parent)
         }
     });
     raw->attachClipboard();
+    raw->onTransportConnected();
     qInfo() << "Connected to QEMU D-Bus clipboard chardev";
     return client;
 }
 
-std::unique_ptr<BridgeClient> BridgeClient::connectTcp(QObject *parent) {
-    std::unique_ptr<BridgeClient> client(new BridgeClient(parent));
+std::unique_ptr<BridgeClient> BridgeClient::connectTcp(QObject *parent,
+                                                       std::unique_ptr<HostClipboard> host) {
+    std::unique_ptr<BridgeClient> client(new BridgeClient(std::move(host), parent));
     auto *raw       = client.get();
     raw->tcpSocket_ = new QTcpSocket(raw);
     raw->transport_ = raw->tcpSocket_;
@@ -108,13 +99,13 @@ std::unique_ptr<BridgeClient> BridgeClient::connectTcp(QObject *parent) {
 
     connect(&raw->reconnectTimer_, &QTimer::timeout, raw, [raw] { raw->connectToBridge(); });
     connect(raw->tcpSocket_, &QTcpSocket::connected, raw, [raw] {
-        raw->incoming_.clear();
         raw->connectionFailureLogged_ = false;
+        raw->onTransportConnected();
         qInfo() << "Connected to virtio-serial bridge on port" << BridgePort;
     });
     connect(raw->tcpSocket_, &QTcpSocket::readyRead, raw, [raw] { raw->readAvailable(); });
     connect(raw->tcpSocket_, &QTcpSocket::disconnected, raw, [raw] {
-        raw->incoming_.clear();
+        raw->onTransportDisconnected();
         raw->scheduleReconnect();
     });
     connect(raw->tcpSocket_, &QTcpSocket::errorOccurred, raw,
@@ -134,8 +125,35 @@ std::unique_ptr<BridgeClient> BridgeClient::connectTcp(QObject *parent) {
 }
 
 void BridgeClient::attachClipboard() {
-    if (clipboard_ != nullptr) {
-        connect(clipboard_, &QClipboard::dataChanged, this, [this] { clipboardChanged(); });
+    if (!host_) {
+        return;
+    }
+    HostClipboard::Callbacks callbacks;
+    callbacks.onSelectionChanged = [this](std::uint8_t formats) {
+        handleHostSelectionChanged(formats);
+    };
+    callbacks.onTransferRequest = [this](std::uint64_t transferId, std::uint8_t format) {
+        handleHostTransferRequest(transferId, format);
+    };
+    callbacks.onOfferCancelled = [this] { handleHostOfferCancelled(); };
+    host_->start(std::move(callbacks));
+}
+
+void BridgeClient::onTransportConnected() {
+    incoming_.clear();
+    peerLazy_ = false;
+    clearGuestOfferState(true);
+    sendMessage(wire::ClipboardCaps{wire::FeatureLazy, false});
+}
+
+void BridgeClient::onTransportDisconnected() {
+    incoming_.clear();
+    peerLazy_ = false;
+    invalidateHostSelection();
+    const bool hadGuestOffer = hasGuestOffer_;
+    clearGuestOfferState(true);
+    if (hadGuestOffer && host_ && host_->supportsLazyOffer()) {
+        host_->setOffer(0);
     }
 }
 
@@ -174,7 +192,7 @@ void BridgeClient::scheduleReconnect() {
 }
 
 bool BridgeClient::sendMessage(const wire::Message &message) {
-    if (!isConnected() || transport_ == nullptr) {
+    if (destroying_ || !isConnected() || transport_ == nullptr) {
         return false;
     }
 
@@ -244,97 +262,284 @@ bool BridgeClient::processIncoming() {
 }
 
 bool BridgeClient::handleMessage(const wire::Message &message) {
-    if (clipboard_ == nullptr) {
+    if (!host_) {
         return true;
     }
+
+    if (const auto *caps = std::get_if<wire::ClipboardCaps>(&message)) {
+        peerLazy_ = (caps->features & wire::FeatureLazy) != 0;
+        if (debugEnabled()) {
+            qInfo() << "clipboard: negotiated lazy=" << peerLazy_ << "ack=" << caps->ack;
+        }
+        if (!caps->ack) {
+            const bool hadGuestOffer = hasGuestOffer_;
+            clearGuestOfferState(true);
+            if (hadGuestOffer && host_->supportsLazyOffer()) {
+                host_->setOffer(0);
+            }
+            sendMessage(wire::ClipboardCaps{wire::FeatureLazy, true});
+        }
+        return true;
+    }
+
     if (const auto *text = std::get_if<wire::ClipboardTextUtf8>(&message)) {
-        const QByteArray bytes(text->text.data(), static_cast<qsizetype>(text->text.size()));
-        lastReceivedClipboardDigest_ = digestText(bytes);
-        clipboard_->setText(QString::fromUtf8(bytes), QClipboard::Clipboard);
+        invalidateHostSelection();
+        clearGuestOfferState(true);
+        const std::span<const std::uint8_t> bytes(
+            reinterpret_cast<const std::uint8_t *>(text->text.data()), text->text.size());
+        host_->setData(wire::FormatText, bytes);
         return true;
     }
 
     if (const auto *image = std::get_if<wire::ClipboardImagePng>(&message)) {
-        QByteArray png(reinterpret_cast<const char *>(image->png.data()),
-                       static_cast<qsizetype>(image->png.size()));
-        QBuffer buffer(&png);
-        if (!buffer.open(QIODevice::ReadOnly)) {
-            qWarning() << "Could not read the guest clipboard PNG";
-            return false;
+        if (!validPngPayload(image->png)) {
+            qWarning() << "Guest clipboard PNG failed header or dimension validation";
+            return true;
         }
-        QImageReader reader(&buffer, "PNG");
-        if (!imageWithinLimit(reader.size())) {
-            qWarning() << "Guest clipboard image dimensions exceed the supported limit";
-            return false;
+        invalidateHostSelection();
+        clearGuestOfferState(true);
+        host_->setData(wire::FormatImagePng, image->png);
+        return true;
+    }
+
+    if (const auto *offer = std::get_if<wire::ClipboardOffer>(&message)) {
+        peerLazy_ = true;
+        clearGuestOfferState(true);
+        if (offer->formats == 0) {
+            if (host_->supportsLazyOffer()) {
+                host_->setOffer(0);
+            }
+            return true;
         }
-        const QImage decoded = reader.read();
-        if (decoded.isNull()) {
-            qWarning() << "Guest sent a PNG frame Qt could not decode";
-            return false;
+        invalidateHostSelection();
+        hasGuestOffer_   = true;
+        guestGeneration_ = offer->generation;
+        guestFormats_    = offer->formats;
+        if (debugEnabled()) {
+            qInfo() << "clipboard: guest offer gen=" << offer->generation
+                    << "formats=" << offer->formats;
         }
-        lastReceivedClipboardDigest_ = digestImage(decoded);
-        clipboard_->setImage(decoded, QClipboard::Clipboard);
+        if (host_->supportsLazyOffer()) {
+            host_->setOffer(offer->formats);
+            return true;
+        }
+
+        const std::uint8_t format =
+            (offer->formats & wire::FormatImagePng) != 0 ? wire::FormatImagePng : wire::FormatText;
+        PendingGuestFetch fetch;
+        fetch.format       = format;
+        fetch.deliverEager = true;
+        fetch.timeout      = std::make_unique<QTimer>();
+        fetch.timeout->setSingleShot(true);
+        fetch.timeout->setInterval(GuestFetchTimeoutMs);
+        const std::uint32_t gen = offer->generation;
+        connect(fetch.timeout.get(), &QTimer::timeout, this,
+                [this, gen, format] { expireGuestFetch(gen, format); });
+        fetch.timeout->start();
+        guestFetches_.push_back(std::move(fetch));
+        if (!sendMessage(wire::ClipboardRequest{gen, format})) {
+            guestFetches_.pop_back();
+        }
+        return true;
+    }
+
+    if (const auto *request = std::get_if<wire::ClipboardRequest>(&message)) {
+        peerLazy_                      = true;
+        const std::uint32_t generation = request->generation;
+        const std::uint8_t format      = request->format;
+        if (!hasHostOffer_ || generation != hostGeneration_ || (hostFormats_ & format) == 0) {
+            sendMessage(wire::ClipboardData{generation, format, wire::DataStatus::Unavailable, {}});
+            return true;
+        }
+        QPointer<BridgeClient> guard(this);
+        host_->readSelection(
+            format, [guard, generation, format](std::optional<std::vector<std::uint8_t>> data) {
+            if (!guard || guard->destroying_) {
+                return;
+            }
+            if (!data || !guard->hasHostOffer_ || generation != guard->hostGeneration_) {
+                guard->sendMessage(
+                    wire::ClipboardData{generation, format, wire::DataStatus::Unavailable, {}});
+                return;
+            }
+            guard->sendMessage(
+                wire::ClipboardData{generation, format, wire::DataStatus::Ok, std::move(*data)});
+        });
+        return true;
+    }
+
+    if (const auto *data = std::get_if<wire::ClipboardData>(&message)) {
+        if (!hasGuestOffer_ || data->generation != guestGeneration_) {
+            return true;
+        }
+        auto it =
+            std::find_if(guestFetches_.begin(), guestFetches_.end(),
+                         [&](const PendingGuestFetch &f) { return f.format == data->format; });
+        if (it == guestFetches_.end()) {
+            return true;
+        }
+        const bool deliverEager = it->deliverEager;
+        auto transferIds        = std::move(it->transferIds);
+        guestFetches_.erase(it);
+
+        const bool usable =
+            data->status == wire::DataStatus::Ok &&
+            (data->format != wire::FormatImagePng || validPngPayload(data->payload));
+        if (!usable) {
+            for (std::uint64_t id : transferIds) {
+                host_->cancelTransfer(id);
+            }
+            return true;
+        }
+
+        if (deliverEager) {
+            host_->setData(data->format, data->payload);
+            return true;
+        }
+        if (data->format == wire::FormatText) {
+            cachedGuestText_ = data->payload;
+        } else {
+            cachedGuestPng_ = data->payload;
+        }
+        for (std::uint64_t id : transferIds) {
+            host_->completeTransfer(id, data->payload);
+        }
         return true;
     }
 
     return false;
 }
 
-void BridgeClient::clipboardChanged() {
-    if (clipboard_ == nullptr) {
+void BridgeClient::handleHostSelectionChanged(std::uint8_t formats) {
+    if (destroying_) {
         return;
     }
-    const QMimeData *mimeData = clipboard_->mimeData(QClipboard::Clipboard);
-    if (mimeData == nullptr) {
-        lastReceivedClipboardDigest_.clear();
+    clearGuestOfferState(true);
+    hasHostOffer_ = formats != 0;
+    ++hostGeneration_;
+    hostFormats_ = formats;
+    ++hostReadSeq_;
+
+    if (!isConnected()) {
         return;
     }
-
-    if (mimeData->hasImage()) {
-        const QImage image = qvariant_cast<QImage>(mimeData->imageData());
-        if (image.isNull()) {
-            qWarning() << "Could not read the image from the host clipboard";
-            lastReceivedClipboardDigest_.clear();
-            return;
-        }
-        if (!imageWithinLimit(image.size())) {
-            qWarning() << "Host clipboard image dimensions exceed the supported limit";
-            lastReceivedClipboardDigest_.clear();
-            return;
-        }
-        const QByteArray digest = digestImage(image);
-        if (digest == lastReceivedClipboardDigest_) {
-            return;
-        }
-
-        QByteArray png;
-        QBuffer buffer(&png);
-        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
-            qWarning() << "Could not encode the host clipboard image as PNG";
-            return;
-        }
-        lastReceivedClipboardDigest_.clear();
-        const auto *data = reinterpret_cast<const std::uint8_t *>(png.constData());
-        sendMessage(wire::ClipboardImagePng{
-            wire::Bytes(data, data + static_cast<std::size_t>(png.size()))});
+    if (peerLazy_) {
+        sendMessage(wire::ClipboardOffer{hostGeneration_, formats});
         return;
     }
 
-    if (mimeData->hasText()) {
-        const QByteArray text = mimeData->text().toUtf8();
-        if (text.isEmpty()) {
-            lastReceivedClipboardDigest_.clear();
+    if (formats == 0) {
+        return;
+    }
+    const std::uint8_t format =
+        (formats & wire::FormatImagePng) != 0 ? wire::FormatImagePng : wire::FormatText;
+    const std::uint64_t seq = hostReadSeq_;
+    QPointer<BridgeClient> guard(this);
+    host_->readSelection(format,
+                         [guard, seq, format](std::optional<std::vector<std::uint8_t>> data) {
+        if (!guard || guard->destroying_ || seq != guard->hostReadSeq_ || !data || data->empty()) {
             return;
         }
-        if (digestText(text) == lastReceivedClipboardDigest_) {
+        if (format == wire::FormatImagePng) {
+            guard->sendMessage(wire::ClipboardImagePng{std::move(*data)});
             return;
         }
-        lastReceivedClipboardDigest_.clear();
-        sendMessage(wire::ClipboardTextUtf8{text.toStdString()});
+        guard->sendMessage(wire::ClipboardTextUtf8{
+            std::string(reinterpret_cast<const char *>(data->data()), data->size())});
+    });
+}
+
+void BridgeClient::handleHostTransferRequest(std::uint64_t transferId, std::uint8_t format) {
+    if (destroying_ || !host_) {
+        return;
+    }
+    if (format == wire::FormatText && cachedGuestText_.has_value()) {
+        host_->completeTransfer(transferId, *cachedGuestText_);
+        return;
+    }
+    if (format == wire::FormatImagePng && cachedGuestPng_.has_value()) {
+        host_->completeTransfer(transferId, *cachedGuestPng_);
+        return;
+    }
+    if (!hasGuestOffer_ || (guestFormats_ & format) == 0 || !isConnected()) {
+        host_->cancelTransfer(transferId);
         return;
     }
 
-    lastReceivedClipboardDigest_.clear();
+    for (auto &fetch : guestFetches_) {
+        if (fetch.format == format) {
+            fetch.transferIds.push_back(transferId);
+            return;
+        }
+    }
+
+    PendingGuestFetch fetch;
+    fetch.format       = format;
+    fetch.deliverEager = false;
+    fetch.transferIds.push_back(transferId);
+    fetch.timeout = std::make_unique<QTimer>();
+    fetch.timeout->setSingleShot(true);
+    fetch.timeout->setInterval(GuestFetchTimeoutMs);
+    const std::uint32_t gen = guestGeneration_;
+    connect(fetch.timeout.get(), &QTimer::timeout, this,
+            [this, gen, format] { expireGuestFetch(gen, format); });
+    fetch.timeout->start();
+    guestFetches_.push_back(std::move(fetch));
+
+    if (!sendMessage(wire::ClipboardRequest{gen, format})) {
+        guestFetches_.pop_back();
+        host_->cancelTransfer(transferId);
+    }
+}
+
+void BridgeClient::handleHostOfferCancelled() {
+    if (destroying_) {
+        return;
+    }
+    clearGuestOfferState(true);
+}
+
+void BridgeClient::invalidateHostSelection() {
+    hasHostOffer_ = false;
+    hostFormats_  = 0;
+    ++hostGeneration_;
+    ++hostReadSeq_;
+}
+
+void BridgeClient::clearGuestOfferState(bool cancelTransfers) {
+    auto fetches = std::move(guestFetches_);
+    guestFetches_.clear();
+    hasGuestOffer_   = false;
+    guestGeneration_ = 0;
+    guestFormats_    = 0;
+    cachedGuestText_.reset();
+    cachedGuestPng_.reset();
+
+    if (cancelTransfers && host_) {
+        for (const auto &fetch : fetches) {
+            for (std::uint64_t id : fetch.transferIds) {
+                host_->cancelTransfer(id);
+            }
+        }
+    }
+}
+
+void BridgeClient::expireGuestFetch(std::uint32_t generation, std::uint8_t format) {
+    if (destroying_ || !hasGuestOffer_ || generation != guestGeneration_) {
+        return;
+    }
+    auto it = std::find_if(guestFetches_.begin(), guestFetches_.end(),
+                           [&](const PendingGuestFetch &f) { return f.format == format; });
+    if (it == guestFetches_.end()) {
+        return;
+    }
+    auto transferIds = std::move(it->transferIds);
+    guestFetches_.erase(it);
+    if (host_) {
+        for (std::uint64_t id : transferIds) {
+            host_->cancelTransfer(id);
+        }
+    }
 }
 
 void BridgeClient::protocolError(wire::FrameError error) {
@@ -342,26 +547,6 @@ void BridgeClient::protocolError(wire::FrameError error) {
                << (tcpSocket_ ? "- reconnecting" : "- disconnecting");
     incoming_.clear();
     abortTransport();
-}
-
-QByteArray BridgeClient::digestText(const QByteArray &text) {
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(QByteArrayView("T", 1));
-    hash.addData(text);
-    return hash.result();
-}
-
-QByteArray BridgeClient::digestImage(const QImage &image) {
-    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(QByteArrayView("I", 1));
-    addImageDimensions(hash, rgba.width(), rgba.height());
-    const qsizetype rowSize = static_cast<qsizetype>(rgba.width()) * 4;
-    for (int row = 0; row < rgba.height(); ++row) {
-        hash.addData(
-            QByteArrayView(reinterpret_cast<const char *>(rgba.constScanLine(row)), rowSize));
-    }
-    return hash.result();
 }
 
 } // namespace vqt

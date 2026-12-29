@@ -93,5 +93,22 @@ target_link_libraries(test_bridge_client PRIVATE vqt_host)
 add_test(NAME bridge_client COMMAND test_bridge_client)
 set_tests_properties(bridge_client PROPERTIES TIMEOUT 15)
 
+if(VQT_HAS_WAYLAND_DATA_CONTROL)
+    add_executable(test_wayland_clipboard
+        host/tests/test_wayland_clipboard.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-client.h
+    )
+    add_dependencies(test_wayland_clipboard vqt_presentation)
+    target_include_directories(test_wayland_clipboard PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(test_wayland_clipboard PRIVATE vqt_host PkgConfig::WAYLAND)
+    if(MSVC)
+        target_compile_options(test_wayland_clipboard PRIVATE /W4)
+    else()
+        target_compile_options(test_wayland_clipboard PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME wayland_clipboard COMMAND test_wayland_clipboard)
+    set_tests_properties(wayland_clipboard PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+endif()
+
 add_executable(wheel_probe EXCLUDE_FROM_ALL tools/wheel/probe.cpp)
 target_link_libraries(wheel_probe PRIVATE vqt_host)

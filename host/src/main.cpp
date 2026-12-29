@@ -9,11 +9,15 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 
+#include <csignal>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
 
 int main(int argc, char *argv[]) {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     QElapsedTimer startup;
     startup.start();
     QSurfaceFormat format;
