@@ -349,18 +349,19 @@ void AsyncPngEncoder::startTask(std::function<std::optional<std::vector<std::uin
     activeGen_   = generation_;
     pendingDone_ = std::move(done);
 
-    QPromise<std::optional<std::vector<std::uint8_t>>> promise;
-    auto future = promise.future();
+    auto promise = std::make_shared<QPromise<std::optional<std::vector<std::uint8_t>>>>();
+    auto future  = promise->future();
     watcher_.setFuture(future);
 
-    pool_.start([promise = std::move(promise), work = std::move(work), flag]() mutable {
-        promise.start();
+    // Qt < 6.6 requires QThreadPool::start callables to be copy-constructible.
+    pool_.start([promise, work = std::move(work), flag]() {
+        promise->start();
         if (!flag->load(std::memory_order_relaxed)) {
-            promise.addResult(work());
+            promise->addResult(work());
         } else {
-            promise.addResult(std::nullopt);
+            promise->addResult(std::nullopt);
         }
-        promise.finish();
+        promise->finish();
     });
 }
 
