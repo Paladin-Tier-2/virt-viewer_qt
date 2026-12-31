@@ -18,8 +18,9 @@ While F10 is on, a matching `.csv.trace` records input activity, DMA-BUF arrival
 ## Features
 
 - Hardware-accelerated Windows graphics through VirtIO GPU and Vulkan/Venus, without GPU passthrough.
-- Extended Yttrium WDDM driver with refresh rates up to 240 Hz, tested at 2560×1440.
-- DMA-BUF and DMABUF3 (thank you, Christian Hergert) rendering over QEMU's D-Bus display interface.
+- Extended Yttrium WDDM driver with refresh rates tested up to **240 Hz**.
+- Dynamic guest resolution rescaling with fractional scaling support.  
+- DMA-BUF and DMABUF3 (thank you, Christian Hergert) rendering over the D-Bus display interface.
 - Native Windows Precision Touchpad support with smooth panning, inertia, and pinch-to-zoom.
 - High-resolution mouse scrolling with configurable sensitivity.
 - Bidirectional text and image clipboard synchronization.
