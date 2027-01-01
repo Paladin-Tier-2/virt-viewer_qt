@@ -230,7 +230,7 @@ python3 scripts/deploy-mesa.py deploy
 
 ### Driver development
 
-The top-level settings in `drivers/local.toml` select the installation target. The optional `[signing]` section selects the Windows machine that holds the key. For example, with the existing headless lab, replace the UUIDs with the values from `virsh -c qemu:///system domuuid DOMAIN` or the lab’s domain XML.
+The top-level settings in `drivers/local.toml` select the installation target. Building a new release requires a `[signing]` section for the Windows guest that holds the key and the host's extracted Windows SDK and WDK kits. Replace the example paths and domain names with your own, and obtain each UUID with `virsh -c qemu:///system domuuid DOMAIN`.
 
 ```toml
 uri = "qemu:///system"
@@ -241,16 +241,17 @@ version = "<next four-part version>"
 
 [signing]
 uri = "qemu:///system"
-domain = "vqt-presentation-lab"
+domain = "<signing guest name>"
 uuid = "<signing guest UUID>"
-lab = "~/Projects/virt-viewer-test"
-kits = "~/Projects/virt-viewer-test/yttrium-build"
+kits = "/path/to/extracted-kits"
 tools = 'C:\ProgramData\VqtRefresh'
 ```
 
-Omit `version` to use the repository manifest. For a new version the script reads the base ZIP from that manifest, starts the lab with `syslab.py` on `ytrial` and shuts it down only if it started it. Omit `lab` to use an already running signing guest. The signing guest needs the x64 guest agent, Inf2Cat and SignTool under `tools` or on PATH, and the trusted base signing certificate with its private key in `LocalMachine\My`.
+Omit `version` to use the repository manifest. For a new version the script reads the base ZIP from that manifest. Use an already running signing guest with the x64 guest agent, Inf2Cat and SignTool under `tools` or on PATH, and the trusted base signing certificate with its private key in `LocalMachine\My`.
 
-![Mesa deployment from the pinned source through signing and installation in Windows](diagrams/mesa-deployment.svg)
+For the project's headless lab only, set `lab = "~/Projects/virt-viewer-test"` in `[signing]` to let the script start `ytrial` using `syslab.py` and stop it if it was started by the script.
+
+![Mesa and Yttrium deployment from pinned sources through signing and installation in Windows](diagrams/mesa-deployment.svg)
 
 *(Source: [diagrams/mesa-deployment.excalidraw](diagrams/mesa-deployment.excalidraw))*
 
@@ -258,7 +259,7 @@ Omit `version` to use the repository manifest. For a new version the script read
 
 Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Commit the new Mesa revision and the parent repository’s submodule pin. Leave the current manifest in place as the base release.
 
-The [build script](../scripts/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. It uses the lab’s extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
+The [build script](../scripts/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. The configured `kits` directory must contain the extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
 
 The package reuses the base INF, Windows helper programs and other graphics libraries. Changes to those files require a new base from the [full driver build](#setup).
 
