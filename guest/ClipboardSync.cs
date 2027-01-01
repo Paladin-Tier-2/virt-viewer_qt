@@ -29,6 +29,8 @@ namespace Win10Bridge
 
         private readonly Func<WireMessage, bool> send_;
         private readonly uint cfPng_;
+        private readonly uint cfHtml_;
+        private readonly uint features_;
         private readonly System.Windows.Forms.Timer legacyRetryTimer_;
         private readonly System.Windows.Forms.Timer offerRetryTimer_;
         private readonly System.Windows.Forms.Timer guestOfferTimer_;
@@ -43,7 +45,9 @@ namespace Win10Bridge
         private byte[] pendingData_;
 
         private volatile bool peerLazy_;
+        private volatile byte peerFormats_ = Wire.LegacyFormats;
         private uint guestGeneration_;
+        private byte guestFormats_;
         private uint lastGuestSequence_;
         private bool hasHostOffer_;
         private uint hostGeneration_;
@@ -52,6 +56,7 @@ namespace Win10Bridge
         private byte[] hostCachedPng_;
         private bool hostTextFailed_;
         private bool hostPngFailed_;
+        private bool hostHtmlFailed_;
 
         private bool hasPendingOffer_;
         private uint pendingOfferGen_;
@@ -112,6 +117,8 @@ namespace Win10Bridge
         {
             send_ = send;
             cfPng_ = RegisterClipboardFormat("PNG");
+            cfHtml_ = RegisterClipboardFormat("HTML Format");
+            features_ = Wire.FeatureLazy | (cfHtml_ != 0 ? Wire.FeatureHtml : 0u);
 
             legacyRetryTimer_ = new System.Windows.Forms.Timer();
             legacyRetryTimer_.Interval = 75;
@@ -158,13 +165,15 @@ namespace Win10Bridge
         internal void OnTransportConnected()
         {
             peerLazy_ = false;
+            peerFormats_ = Wire.LegacyFormats;
             CancelPendingFetch();
-            send_(WireMessage.ClipboardCaps(Wire.FeatureLazy, false));
+            send_(WireMessage.ClipboardCaps(features_, false));
         }
 
         internal void OnTransportDisconnected()
         {
             peerLazy_ = false;
+            peerFormats_ = Wire.LegacyFormats;
             CancelPendingFetch();
             if (IsDisposed || !IsHandleCreated)
             {
@@ -200,9 +209,11 @@ namespace Win10Bridge
             if (message.Type == WireMessageType.ClipboardCaps)
             {
                 peerLazy_ = (message.Features & Wire.FeatureLazy) != 0;
+                peerFormats_ = peerLazy_ && (message.Features & features_ & Wire.FeatureHtml) != 0
+                    ? Wire.FormatMask : Wire.LegacyFormats;
                 if (!message.Ack)
                 {
-                    send_(WireMessage.ClipboardCaps(Wire.FeatureLazy, true));
+                    send_(WireMessage.ClipboardCaps(features_, true));
                     CancelPendingFetch();
                     if (IsHandleCreated)
                     {
@@ -224,6 +235,11 @@ namespace Win10Bridge
 
             if (InvokeRequired)
             {
+                if (message.Type == WireMessageType.ClipboardOffer)
+                {
+                    // The UI thread may be blocked rendering the previous selection.
+                    CancelPendingFetch();
+                }
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate { ApplyFromHost(message); });
@@ -240,7 +256,7 @@ namespace Win10Bridge
             {
                 peerLazy_ = true;
                 pendingOfferRetries_ = 0;
-                ApplyHostOffer(message.Generation, message.Formats);
+                ApplyHostOffer(message.Generation, (byte)(message.Formats & peerFormats_));
                 return;
             }
 
@@ -313,6 +329,10 @@ namespace Win10Bridge
             lastGuestSequence_ = sequence;
 
             byte formats = 0;
+            if ((peerFormats_ & Wire.FormatHtml) != 0 && IsClipboardFormatAvailable(cfHtml_))
+            {
+                formats |= Wire.FormatHtml;
+            }
             if (IsClipboardFormatAvailable(CfUnicodeText))
             {
                 formats |= Wire.FormatText;
@@ -325,6 +345,7 @@ namespace Win10Bridge
             }
 
             ++guestGeneration_;
+            guestFormats_ = formats;
             send_(WireMessage.ClipboardOffer(guestGeneration_, formats));
         }
 
@@ -405,8 +426,13 @@ namespace Win10Bridge
                 hostCachedPng_ = null;
                 hostTextFailed_ = false;
                 hostPngFailed_ = false;
+                hostHtmlFailed_ = false;
                 lastReceivedDigest_ = null;
 
+                if ((formats & Wire.FormatHtml) != 0)
+                {
+                    SetClipboardData(cfHtml_, IntPtr.Zero);
+                }
                 if ((formats & Wire.FormatText) != 0)
                 {
                     SetClipboardData(CfUnicodeText, IntPtr.Zero);
@@ -449,6 +475,18 @@ namespace Win10Bridge
         {
             if (!hasHostOffer_)
             {
+                return;
+            }
+
+            if (format == cfHtml_ && (hostFormats_ & Wire.FormatHtml) != 0 && !hostHtmlFailed_)
+            {
+                byte[] fragment = FetchFromHost(hostGeneration_, Wire.FormatHtml);
+                if (fragment == null)
+                {
+                    hostHtmlFailed_ = true;
+                    return;
+                }
+                hostHtmlFailed_ = !SetClipboardBytes(cfHtml_, ClipboardHtml.Encode(fragment));
                 return;
             }
 
@@ -601,11 +639,18 @@ namespace Win10Bridge
             hostCachedPng_ = null;
             hostTextFailed_ = false;
             hostPngFailed_ = false;
+            hostHtmlFailed_ = false;
         }
 
         private void HandleHostRequest(uint generation, byte format)
         {
-            if (generation != guestGeneration_ || GetClipboardOwner() == Handle)
+            if ((peerFormats_ & format) == 0)
+            {
+                return;
+            }
+            uint sequence = lastGuestSequence_;
+            if (generation != guestGeneration_ || (guestFormats_ & format) == 0
+                || GetClipboardOwner() == Handle || lastGuestSequence_ != GetClipboardSequenceNumber())
             {
                 send_(WireMessage.ClipboardData(generation, format, WireDataStatus.Unavailable, null));
                 return;
@@ -635,19 +680,27 @@ namespace Win10Bridge
                             generation, format, WireDataStatus.Unavailable, null));
                         return;
                     }
-                    send_(WireMessage.ClipboardData(generation, format, WireDataStatus.Ok, utf8));
+                    SendGuestData(generation, sequence, format, utf8);
+                    return;
+                }
+
+                if (format == Wire.FormatHtml)
+                {
+                    byte[] fragment = ClipboardHtml.Decode(
+                        TryReadRawClipboard(cfHtml_, ClipboardHtml.MaxAllocation));
+                    SendGuestData(generation, sequence, format, fragment);
                     return;
                 }
 
                 if (format == Wire.FormatImagePng)
                 {
-                    byte[] rawPng = TryReadRawPngFromClipboard();
-                    if (rawPng != null)
+                    byte[] rawPng = TryReadRawClipboard(cfPng_, Wire.MaxPngBytes);
+                    if (ValidPngHeader(rawPng))
                     {
-                        send_(WireMessage.ClipboardData(generation, format, WireDataStatus.Ok, rawPng));
+                        SendGuestData(generation, sequence, format, rawPng);
                         return;
                     }
-                    if (!Clipboard.ContainsImage())
+                    if (sequence != GetClipboardSequenceNumber() || !Clipboard.ContainsImage())
                     {
                         send_(WireMessage.ClipboardData(
                             generation, format, WireDataStatus.Unavailable, null));
@@ -695,21 +748,40 @@ namespace Win10Bridge
             send_(WireMessage.ClipboardData(generation, format, WireDataStatus.Unavailable, null));
         }
 
-        private byte[] TryReadRawPngFromClipboard()
+        private void SendGuestData(uint generation, uint sequence, byte format, byte[] data)
         {
-            if (cfPng_ == 0 || !IsClipboardFormatAvailable(cfPng_) || !OpenClipboard(Handle))
+            // WinForms may pump messages or reopen the clipboard during conversion.
+            if ((peerFormats_ & format) == 0)
+            {
+                return;
+            }
+            if (generation != guestGeneration_ || sequence != GetClipboardSequenceNumber())
+            {
+                data = null;
+            }
+            send_(WireMessage.ClipboardData(generation, format,
+                data == null ? WireDataStatus.Unavailable : WireDataStatus.Ok, data));
+        }
+
+        private byte[] TryReadRawClipboard(uint format, int maxBytes)
+        {
+            if (format == 0 || !IsClipboardFormatAvailable(format) || !OpenClipboard(Handle))
             {
                 return null;
             }
             try
             {
-                IntPtr handle = GetClipboardData(cfPng_);
+                if (lastGuestSequence_ != GetClipboardSequenceNumber())
+                {
+                    return null;
+                }
+                IntPtr handle = GetClipboardData(format);
                 if (handle == IntPtr.Zero)
                 {
                     return null;
                 }
                 ulong size = GlobalSize(handle).ToUInt64();
-                if (size < 24 || size > (ulong)Wire.MaxPngBytes)
+                if (size == 0 || size > (ulong)maxBytes)
                 {
                     return null;
                 }
@@ -727,10 +799,6 @@ namespace Win10Bridge
                 finally
                 {
                     GlobalUnlock(handle);
-                }
-                if (!ValidPngHeader(bytes))
-                {
-                    return null;
                 }
                 return bytes;
             }
@@ -841,18 +909,18 @@ namespace Win10Bridge
             buffer[offset + 3] = (byte)((value >> 24) & 0xff);
         }
 
-        private static void SetClipboardBytes(uint format, byte[] data)
+        private static bool SetClipboardBytes(uint format, byte[] data)
         {
             IntPtr hMem = GlobalAlloc(GmemMoveable, (UIntPtr)data.Length);
             if (hMem == IntPtr.Zero)
             {
-                return;
+                return false;
             }
             IntPtr ptr = GlobalLock(hMem);
             if (ptr == IntPtr.Zero)
             {
                 GlobalFree(hMem);
-                return;
+                return false;
             }
             try
             {
@@ -865,7 +933,9 @@ namespace Win10Bridge
             if (SetClipboardData(format, hMem) == IntPtr.Zero)
             {
                 GlobalFree(hMem);
+                return false;
             }
+            return true;
         }
 
         private void ApplyLegacyFromHost(WireMessage message)

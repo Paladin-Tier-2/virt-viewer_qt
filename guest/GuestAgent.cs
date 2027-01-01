@@ -297,7 +297,16 @@ namespace Win10Bridge
                 {
                     activeStream_ = null;
                 }
-                stream.Dispose();
+                try
+                {
+                    stream.Dispose();
+                }
+                catch (IOException error)
+                {
+                    // Closing can retry a buffered write after the peer has gone away.
+                    // Let the reader reopen the port and negotiate a new session.
+                    Trace.TraceWarning("Could not flush closed virtio-serial port: " + error.Message);
+                }
             }
             if (wasActive)
             {

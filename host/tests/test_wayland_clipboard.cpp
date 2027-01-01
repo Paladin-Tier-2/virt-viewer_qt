@@ -320,6 +320,37 @@ int main(int argc, char **argv) {
         CHECK(readDone && readOut.has_value());
         CHECK(std::string(readOut->begin(), readOut->end()) == text);
 
+        const vqt::wire::Bytes html{'<', 'b', '>', 0xcf, 0x80, '<', '/', 'b', '>'};
+        auto terminated = html;
+        terminated.push_back(0);
+        prevSelections = selectionEvents;
+        peer.publish({{"text/html; charset=\"UTF-8\"", terminated}, {"text/plain", {'p'}}});
+        pumpBoth(peer, std::chrono::seconds(2), [&] { return selectionEvents > prevSelections; });
+        CHECK(lastFormats == (vqt::wire::FormatText | vqt::wire::FormatHtml));
+        readDone = false;
+        clip->readSelection(vqt::wire::FormatHtml, [&](auto data) {
+            readOut  = std::move(data);
+            readDone = true;
+        });
+        pumpBoth(peer, std::chrono::seconds(2), [&] { return readDone; });
+        CHECK(readDone && readOut == html);
+
+        // Don't satisfy an old request from a newer rich selection.
+        prevSelections = selectionEvents;
+        peer.publish({{"text/html", html}, {"text/plain", {'p'}}}, /*hang=*/true);
+        pumpBoth(peer, std::chrono::seconds(2), [&] { return selectionEvents > prevSelections; });
+        CHECK(selectionEvents > prevSelections);
+        readDone = false;
+        clip->readSelection(vqt::wire::FormatHtml, [&](auto data) {
+            readOut  = std::move(data);
+            readDone = true;
+        });
+        prevSelections = selectionEvents;
+        peer.publish({{"text/html", {'z'}}, {"text/plain", {'z'}}});
+        pumpBoth(peer, std::chrono::seconds(2),
+                 [&] { return readDone && selectionEvents > prevSelections; });
+        CHECK(readDone && !readOut.has_value() && selectionEvents > prevSelections);
+
         // 2. Peer publishes large (>64 KiB) PNG -> direct zero-reencode async passthrough.
         const auto largePng = encodeImage(320, 240, "PNG");
         CHECK(largePng.size() > 65536);
@@ -397,7 +428,7 @@ int main(int argc, char **argv) {
         //    and our own selection does not echo back as onSelectionChanged.
         const int selectionsBeforeOffer = selectionEvents;
         const int peerSelectionsBefore  = peer.selectionCount;
-        clip->setOffer(vqt::wire::FormatText | vqt::wire::FormatImagePng);
+        clip->setOffer(vqt::wire::FormatMask);
         pumpBoth(peer, std::chrono::seconds(2),
                  [&] { return peer.selectionCount > peerSelectionsBefore; });
         CHECK(selectionEvents == selectionsBeforeOffer); // No self-echo!
@@ -432,6 +463,22 @@ int main(int argc, char **argv) {
             return eof;
         });
         CHECK(eof && received == largePng);
+
+        const auto beforeHtml = transferRequests.size();
+        auto htmlFd           = peer.startReceive("text/html");
+        pumpBoth(peer, std::chrono::seconds(2),
+                 [&] { return transferRequests.size() > beforeHtml; });
+        CHECK(transferRequests.size() > beforeHtml);
+        CHECK(transferRequests.back().second == vqt::wire::FormatHtml);
+        clip->completeTransfer(transferRequests.back().first, html);
+        std::uint8_t fragment[64];
+        ssize_t size = -1;
+        pumpBoth(peer, std::chrono::seconds(2), [&] {
+            size = ::read(htmlFd.get(), fragment, sizeof(fragment));
+            return size >= 0;
+        });
+        CHECK(size == static_cast<ssize_t>(html.size()));
+        CHECK(vqt::wire::Bytes(fragment, fragment + size) == html);
 
         // 6. Cancelled transfer closes peer pipe immediately with 0 bytes.
         const std::size_t reqsBeforeCancel = transferRequests.size();

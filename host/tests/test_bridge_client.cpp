@@ -189,8 +189,7 @@ void testLegacyQtClipboardPeer() {
     // acknowledge stays in eager mode.
     const auto capsMsg = reader.readMessage(std::chrono::seconds(2));
     CHECK(capsMsg.has_value());
-    CHECK(
-        (*capsMsg == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::FeatureLazy, false}}));
+    CHECK((*capsMsg == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::Features, false}}));
 
     QClipboard *clipboard = QGuiApplication::clipboard();
     CHECK(clipboard != nullptr);
@@ -261,7 +260,7 @@ void testLazyHostAndGuestClipboard() {
     // Complete capability handshake without ping-pong.
     const auto caps = reader.readMessage(std::chrono::seconds(2));
     CHECK(caps.has_value());
-    CHECK((*caps == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::FeatureLazy, false}}));
+    CHECK((*caps == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::Features, false}}));
     sendFrame(peer.get(), vqt::wire::ClipboardCaps{vqt::wire::FeatureLazy, true});
     reader.assertQuiet(std::chrono::milliseconds(40));
 
@@ -269,7 +268,8 @@ void testLazyHostAndGuestClipboard() {
     fake->callbacks_.onSelectionChanged(vqt::wire::FormatMask);
     const auto hostOffer = reader.readMessage(std::chrono::seconds(2));
     CHECK(hostOffer.has_value());
-    CHECK((*hostOffer == vqt::wire::Message{vqt::wire::ClipboardOffer{1, vqt::wire::FormatMask}}));
+    CHECK(
+        (*hostOffer == vqt::wire::Message{vqt::wire::ClipboardOffer{1, vqt::wire::LegacyFormats}}));
     CHECK(fake->readCount == 0);
 
     // Guest requests image -> host reads asynchronously and replies with ClipboardData.
@@ -380,6 +380,88 @@ void testLazyGuestWithNonLazyHostFallback() {
     CHECK(std::string(fake->lastSetData.begin(), fake->lastSetData.end()) == payload);
 }
 
+void testQtHtml() {
+    using namespace vqt::wire;
+    using namespace std::chrono_literals;
+    int sockets[2] = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
+    vqt::UniqueFd peer(sockets[1]);
+    setNonBlocking(peer.get());
+    PeerReader reader{peer.get(), {}};
+    auto bridge =
+        vqt::BridgeClient::fromFd(vqt::UniqueFd(sockets[0]), nullptr, vqt::createQtClipboard());
+    CHECK((reader.readMessage(2s) == Message{ClipboardCaps{Features, false}}));
+    sendFrame(peer.get(), ClipboardCaps{Features, false});
+    CHECK((reader.readMessage(2s) == Message{ClipboardCaps{Features, true}}));
+    auto *clipboard = QGuiApplication::clipboard();
+    auto *data      = new QMimeData();
+    data->setHtml(QStringLiteral("<b>π</b>"));
+    data->setText(QStringLiteral("π"));
+    clipboard->setMimeData(data);
+    CHECK((reader.readMessage(2s) == Message{ClipboardOffer{1, FormatHtml | FormatText}}));
+    sendFrame(peer.get(), ClipboardRequest{1, FormatHtml});
+    const Bytes html{'<', 'b', '>', 0xcf, 0x80, '<', '/', 'b', '>'};
+    CHECK((reader.readMessage(2s) == Message{ClipboardData{1, FormatHtml, DataStatus::Ok, html}}));
+    sendFrame(peer.get(), ClipboardOffer{11, FormatHtml});
+    CHECK((reader.readMessage(2s) == Message{ClipboardRequest{11, FormatHtml}}));
+    sendFrame(peer.get(), ClipboardData{11, FormatHtml, DataStatus::Ok, {'<', 'b', 'r', '>'}});
+    CHECK(waitFor(2s, [&] { return clipboard->mimeData()->html() == QStringLiteral("<br>"); }));
+    reader.assertQuiet(40ms);
+    auto *newCopy = new QMimeData();
+    newCopy->setHtml(QStringLiteral("<br>"));
+    newCopy->setText(QStringLiteral("new plain fallback"));
+    clipboard->setMimeData(newCopy);
+    CHECK((reader.readMessage(2s) == Message{ClipboardOffer{3, FormatHtml | FormatText}}));
+}
+
+void testNegotiatedHtml() {
+    using namespace vqt::wire;
+    using namespace std::chrono_literals;
+    int sockets[2] = {-1, -1};
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
+    vqt::UniqueFd peer(sockets[1]);
+    setNonBlocking(peer.get());
+    PeerReader reader{peer.get(), {}};
+    auto fakePtr = std::make_unique<FakeHostClipboard>(true);
+    auto *fake   = fakePtr.get();
+    auto bridge = vqt::BridgeClient::fromFd(vqt::UniqueFd(sockets[0]), nullptr, std::move(fakePtr));
+    CHECK((reader.readMessage(2s) == Message{ClipboardCaps{Features, false}}));
+    sendFrame(peer.get(), ClipboardCaps{Features, false});
+    CHECK((reader.readMessage(2s) == Message{ClipboardCaps{Features, true}}));
+    fake->callbacks_.onSelectionChanged(FormatMask);
+    CHECK((reader.readMessage(2s) == Message{ClipboardOffer{1, FormatMask}}));
+    CHECK(fake->readCount == 0);
+    const Bytes html{'<', 'b', '>', 0xcf, 0x80, '<', '/', 'b', '>'};
+    sendFrame(peer.get(), ClipboardRequest{1, FormatHtml});
+    CHECK(waitFor(2s, [&] { return fake->readCount == 1; }));
+    CHECK(fake->lastReadFormat == FormatHtml);
+    std::move(fake->pendingRead)(html);
+    CHECK((reader.readMessage(2s) == Message{ClipboardData{1, FormatHtml, DataStatus::Ok, html}}));
+    sendFrame(peer.get(), ClipboardRequest{1, FormatHtml});
+    CHECK(waitFor(2s, [&] { return fake->readCount == 2; }));
+    fake->callbacks_.onSelectionChanged(FormatText);
+    std::move(fake->pendingRead)(html);
+    CHECK((reader.readMessage(2s) == Message{ClipboardOffer{2, FormatText}}));
+    CHECK((reader.readMessage(2s) ==
+           Message{ClipboardData{1, FormatHtml, DataStatus::Unavailable, {}}}));
+
+    sendFrame(peer.get(), ClipboardOffer{12, FormatMask});
+    CHECK(waitFor(2s, [&] { return fake->lastOfferFormats == FormatMask; }));
+    fake->callbacks_.onTransferRequest(1, FormatHtml);
+    CHECK((reader.readMessage(2s) == Message{ClipboardRequest{12, FormatHtml}}));
+    sendFrame(peer.get(), ClipboardData{12, FormatHtml, DataStatus::Ok, html});
+    CHECK(waitFor(2s, [&] { return fake->completedTransfers[1] == html; }));
+    fake->callbacks_.onTransferRequest(2, FormatHtml);
+    CHECK(fake->completedTransfers[2] == html);
+    fake->callbacks_.onTransferRequest(3, FormatImagePng);
+    CHECK((reader.readMessage(2s) == Message{ClipboardRequest{12, FormatImagePng}}));
+    sendFrame(peer.get(), ClipboardCaps{FeatureLazy, false});
+    CHECK((reader.readMessage(2s) == Message{ClipboardCaps{Features, true}}));
+    fake->callbacks_.onSelectionChanged(FormatMask);
+    const auto legacy = reader.readMessage(2s);
+    CHECK(legacy && std::get<ClipboardOffer>(*legacy).formats == LegacyFormats);
+}
+
 void testLazyEdgeCasesAndLifecycle() {
     int sockets[2] = {-1, -1};
     CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == 0);
@@ -445,7 +527,7 @@ void testLazyEdgeCasesAndLifecycle() {
     sendFrame(peer.get(), vqt::wire::ClipboardCaps{vqt::wire::FeatureLazy, false});
     const auto ackMsg = reader.readMessage(std::chrono::seconds(2));
     CHECK(ackMsg.has_value());
-    CHECK((*ackMsg == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::FeatureLazy, true}}));
+    CHECK((*ackMsg == vqt::wire::Message{vqt::wire::ClipboardCaps{vqt::wire::Features, true}}));
     CHECK(fake->setOfferCount == 3 && fake->lastOfferFormats == 0);
     CHECK(fake->cancelledTransfers.size() == 4 && fake->cancelledTransfers[3] == 204);
 
@@ -472,6 +554,8 @@ int main(int argc, char **argv) {
         testLegacyQtClipboardPeer();
         testLazyHostAndGuestClipboard();
         testLazyGuestWithNonLazyHostFallback();
+        testQtHtml();
+        testNegotiatedHtml();
         testLazyEdgeCasesAndLifecycle();
         std::cout << "test_bridge_client: OK\n";
         return 0;

@@ -53,7 +53,7 @@ std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset) {
 }
 
 bool isSingleFormat(std::uint8_t format) noexcept {
-    return format == FormatText || format == FormatImagePng;
+    return format == FormatText || format == FormatImagePng || format == FormatHtml;
 }
 
 std::optional<FrameError> validateDataContent(std::uint8_t format, DataStatus status,
@@ -70,9 +70,13 @@ std::optional<FrameError> validateDataContent(std::uint8_t format, DataStatus st
     if (status != DataStatus::Ok) {
         return FrameError::InvalidPayload;
     }
-    if (format == FormatText) {
-        if (data.size() > MaxTextBytes) {
+    if (format == FormatText || format == FormatHtml) {
+        if (data.size() > (format == FormatHtml ? MaxHtmlBytes : MaxTextBytes)) {
             return FrameError::PayloadTooLarge;
+        }
+        if (format == FormatHtml &&
+            (data.empty() || std::find(data.begin(), data.end(), 0) != data.end())) {
+            return FrameError::InvalidPayload;
         }
         if (!isValidUtf8(data)) {
             return FrameError::InvalidUtf8;

@@ -67,12 +67,12 @@ std::string_view trimAsciiSpace(std::string_view text) noexcept {
     return text;
 }
 
-bool isTextPlainUtf8Mime(std::string_view mime) noexcept {
+bool hasUtf8Charset(std::string_view mime, std::string_view type) noexcept {
     const std::size_t semi = mime.find(';');
     if (semi == std::string_view::npos) {
         return false;
     }
-    if (!equalsIgnoreCase(trimAsciiSpace(mime.substr(0, semi)), "text/plain")) {
+    if (!equalsIgnoreCase(trimAsciiSpace(mime.substr(0, semi)), type)) {
         return false;
     }
     std::string_view rest = mime.substr(semi + 1);
@@ -100,8 +100,12 @@ bool isTextPlainUtf8Mime(std::string_view mime) noexcept {
 }
 
 bool isUtf8TextMime(std::string_view mime) noexcept {
-    return isTextPlainUtf8Mime(mime) || equalsIgnoreCase(mime, "UTF8_STRING") ||
+    return hasUtf8Charset(mime, "text/plain") || equalsIgnoreCase(mime, "UTF8_STRING") ||
            equalsIgnoreCase(trimAsciiSpace(mime), "text/plain");
+}
+
+bool isHtmlMime(std::string_view mime) noexcept {
+    return equalsIgnoreCase(trimAsciiSpace(mime), "text/html") || hasUtf8Charset(mime, "text/html");
 }
 
 bool isSupportedImageMime(std::string_view mime) noexcept {
@@ -115,6 +119,8 @@ std::uint8_t classifyMimes(const std::vector<std::string> &mimes) {
     for (const auto &mime : mimes) {
         if (isUtf8TextMime(mime)) {
             formats |= wire::FormatText;
+        } else if (isHtmlMime(mime)) {
+            formats |= wire::FormatHtml;
         } else if (isSupportedImageMime(mime)) {
             formats |= wire::FormatImagePng;
         }
@@ -131,7 +137,7 @@ std::optional<std::string> pickMimeForFormat(const std::vector<std::string> &mim
                                              std::uint8_t format) {
     if (format == wire::FormatText) {
         for (const auto &mime : mimes) {
-            if (isTextPlainUtf8Mime(mime)) {
+            if (hasUtf8Charset(mime, "text/plain")) {
                 return mime;
             }
         }
@@ -146,6 +152,13 @@ std::optional<std::string> pickMimeForFormat(const std::vector<std::string> &mim
             }
         }
         return std::nullopt;
+    }
+    if (format == wire::FormatHtml) {
+        for (const auto &mime : mimes) {
+            if (isHtmlMime(mime)) {
+                return mime;
+            }
+        }
     }
     if (format == wire::FormatImagePng) {
         static constexpr std::array<const char *, 5> ImagePreference{
@@ -168,6 +181,9 @@ std::uint8_t formatForRequestedMime(std::string_view mime) noexcept {
     }
     if (isUtf8TextMime(mime)) {
         return wire::FormatText;
+    }
+    if (isHtmlMime(mime)) {
+        return wire::FormatHtml;
     }
     return 0;
 }
@@ -429,9 +445,10 @@ class WaylandClipboard final : public HostClipboard {
         writeFd.reset();
 
         const bool directPng       = equalsIgnoreCase(*mime, "image/png");
-        const std::size_t maxBytes = format == wire::FormatText
-                                         ? wire::MaxTextBytes
-                                         : (directPng ? wire::MaxPngBytes : MaxRawImageBytes);
+        const std::size_t maxBytes = format == wire::FormatText   ? wire::MaxTextBytes
+                                     : format == wire::FormatHtml ? wire::MaxHtmlBytes + 1
+                                     : directPng                  ? wire::MaxPngBytes
+                                                                  : MaxRawImageBytes;
 
         auto read       = std::make_unique<IncomingRead>();
         read->format    = format;
@@ -503,7 +520,10 @@ class WaylandClipboard final : public HostClipboard {
         // milliseconds of a copy. Retry an in-flight read once without churning
         // BridgeClient's generation while the offered format stays available.
         if (incomingRead_) {
-            if (currentOffer_ && !incomingRead_->retried &&
+            // A second rich offer can have exactly the same MIME types but a
+            // different fragment and fallback. Keep those generations separate.
+            const bool rich = ((lastNotifiedFormats_ | formats) & wire::FormatHtml) != 0;
+            if (!rich && currentOffer_ && !incomingRead_->retried &&
                 pickMimeForFormat(currentMimes_, incomingRead_->format).has_value()) {
                 auto old = std::move(incomingRead_);
                 old->notifier.reset();
@@ -560,6 +580,9 @@ class WaylandClipboard final : public HostClipboard {
 
         ext_data_control_source_v1_add_listener(source, &sourceListener, this);
         ext_data_control_source_v1_offer(source, SourceMarkerMime);
+        if ((formats & wire::FormatHtml) != 0) {
+            ext_data_control_source_v1_offer(source, "text/html");
+        }
         if ((formats & wire::FormatText) != 0) {
             ext_data_control_source_v1_offer(source, "text/plain;charset=utf-8");
             ext_data_control_source_v1_offer(source, "UTF8_STRING");
@@ -764,8 +787,11 @@ class WaylandClipboard final : public HostClipboard {
             read->done(std::nullopt);
             return;
         }
-        if (read->format == wire::FormatText) {
-            if (!wire::isValidUtf8(read->buffer)) {
+        if (read->format == wire::FormatText || read->format == wire::FormatHtml) {
+            const bool valid = read->format == wire::FormatHtml
+                                   ? normalizeClipboardHtml(read->buffer)
+                                   : wire::isValidUtf8(read->buffer);
+            if (!valid) {
                 read->done(std::nullopt);
                 return;
             }

@@ -11,6 +11,7 @@
 #include <QMimeData>
 #include <QPromise>
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
@@ -130,6 +131,21 @@ class QtClipboard final : public HostClipboard {
             return;
         }
 
+        if (format == wire::FormatHtml) {
+            const auto raw = mimeData->data(QStringLiteral("text/html"));
+            if (static_cast<std::size_t>(raw.size()) > wire::MaxHtmlBytes + 1) {
+                done(std::nullopt);
+                return;
+            }
+            wire::Bytes bytes(raw.begin(), raw.end());
+            if (!normalizeClipboardHtml(bytes)) {
+                done(std::nullopt);
+                return;
+            }
+            done(std::move(bytes));
+            return;
+        }
+
         if (format == wire::FormatImagePng) {
             if (mimeData->hasFormat(QStringLiteral("image/png"))) {
                 const QByteArray raw = mimeData->data(QStringLiteral("image/png"));
@@ -180,6 +196,17 @@ class QtClipboard final : public HostClipboard {
             clipboard_->setText(QString::fromUtf8(reinterpret_cast<const char *>(bytes.data()),
                                                   static_cast<qsizetype>(bytes.size())),
                                 QClipboard::Clipboard);
+            return;
+        }
+        if (format == wire::FormatHtml) {
+            auto *data = new QMimeData();
+            data->setData(QStringLiteral("text/html"),
+                          QByteArray(reinterpret_cast<const char *>(bytes.data()),
+                                     static_cast<qsizetype>(bytes.size())));
+            lastAppliedFormat_ = wire::FormatHtml;
+            lastAppliedDigest_ = digestRaw(bytes);
+            lastAppliedPngHash_.clear();
+            clipboard_->setMimeData(data);
             return;
         }
         if (format == wire::FormatImagePng) {
@@ -239,6 +266,9 @@ class QtClipboard final : public HostClipboard {
         if (hasImage) {
             formats |= wire::FormatImagePng;
         }
+        if (mimeData->hasHtml()) {
+            formats |= wire::FormatHtml;
+        }
         if (callbacks_.onSelectionChanged) {
             callbacks_.onSelectionChanged(formats);
         }
@@ -249,14 +279,21 @@ class QtClipboard final : public HostClipboard {
         if (lastAppliedDigest_.isEmpty()) {
             return false;
         }
-        if (lastAppliedFormat_ == wire::FormatText && hasText && !hasImage) {
+        if (lastAppliedFormat_ == wire::FormatHtml && mimeData->hasHtml() && !hasText &&
+            !hasImage) {
+            const auto raw = mimeData->data(QStringLiteral("text/html"));
+            return digestRaw({reinterpret_cast<const std::uint8_t *>(raw.constData()),
+                              static_cast<std::size_t>(raw.size())}) == lastAppliedDigest_;
+        }
+        if (lastAppliedFormat_ == wire::FormatText && hasText && !hasImage &&
+            !mimeData->hasHtml()) {
             const QByteArray text = mimeData->text().toUtf8();
             const std::span<const std::uint8_t> view(
                 reinterpret_cast<const std::uint8_t *>(text.constData()),
                 static_cast<std::size_t>(text.size()));
             return digestText(view) == lastAppliedDigest_;
         }
-        if (lastAppliedFormat_ == wire::FormatImagePng && hasImage) {
+        if (lastAppliedFormat_ == wire::FormatImagePng && hasImage && !mimeData->hasHtml()) {
             if (hasPng && !lastAppliedPngHash_.isEmpty()) {
                 const QByteArray raw = mimeData->data(QStringLiteral("image/png"));
                 const std::span<const std::uint8_t> view(
@@ -369,6 +406,15 @@ bool validImageDimensions(int width, int height) noexcept {
     return width > 0 && height > 0 &&
            static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) <=
                wire::MaxImagePixels;
+}
+
+bool normalizeClipboardHtml(wire::Bytes &bytes) {
+    // Some sources include a terminating NUL. The wire carries only the fragment.
+    if (!bytes.empty() && bytes.back() == 0) {
+        bytes.pop_back();
+    }
+    return !bytes.empty() && bytes.size() <= wire::MaxHtmlBytes &&
+           std::find(bytes.begin(), bytes.end(), 0) == bytes.end() && wire::isValidUtf8(bytes);
 }
 
 bool validPngPayload(std::span<const std::uint8_t> bytes) {

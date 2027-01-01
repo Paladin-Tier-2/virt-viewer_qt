@@ -9,8 +9,8 @@
 #include <QTimer>
 
 #include <cstdint>
+#include <map>
 #include <memory>
-#include <optional>
 #include <vector>
 
 class QIODevice;
@@ -63,6 +63,7 @@ class BridgeClient final : public QObject {
     QByteArray incoming_;
     bool connectionFailureLogged_ = false;
     bool peerLazy_                = false;
+    std::uint8_t peerFormats_     = wire::LegacyFormats;
     bool destroying_              = false;
 
     bool hasHostOffer_            = false;
@@ -74,8 +75,7 @@ class BridgeClient final : public QObject {
     std::uint32_t guestGeneration_ = 0;
     std::uint8_t guestFormats_     = 0;
     std::vector<PendingGuestFetch> guestFetches_;
-    std::optional<std::vector<std::uint8_t>> cachedGuestText_;
-    std::optional<std::vector<std::uint8_t>> cachedGuestPng_;
+    std::map<std::uint8_t, wire::Bytes> cachedGuestData_;
 
     // Declared last so host_ tears down before BridgeClient state members.
     std::unique_ptr<HostClipboard> host_;

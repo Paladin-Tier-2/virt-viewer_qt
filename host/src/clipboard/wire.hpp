@@ -14,13 +14,18 @@ inline constexpr std::size_t ControlSize    = 5;
 inline constexpr std::size_t DataHeaderSize = 6;
 inline constexpr std::size_t MaxTextBytes   = 4U * 1024U * 1024U;
 inline constexpr std::size_t MaxPngBytes    = 16U * 1024U * 1024U;
+inline constexpr std::size_t MaxHtmlBytes   = 16U * 1024U * 1024U;
 inline constexpr std::size_t MaxImagePixels = 16U * 1024U * 1024U;
 inline constexpr std::size_t MaxFrameSize   = HeaderSize + DataHeaderSize + MaxPngBytes;
 
 inline constexpr std::uint32_t FeatureLazy   = 1U << 0;
+inline constexpr std::uint32_t FeatureHtml   = 1U << 1;
+inline constexpr std::uint32_t Features      = FeatureLazy | FeatureHtml;
 inline constexpr std::uint8_t FormatText     = 1U << 0;
 inline constexpr std::uint8_t FormatImagePng = 1U << 1;
-inline constexpr std::uint8_t FormatMask     = FormatText | FormatImagePng;
+inline constexpr std::uint8_t FormatHtml     = 1U << 2;
+inline constexpr std::uint8_t LegacyFormats  = FormatText | FormatImagePng;
+inline constexpr std::uint8_t FormatMask     = LegacyFormats | FormatHtml;
 
 enum class DataStatus : std::uint8_t {
     Ok          = 0,

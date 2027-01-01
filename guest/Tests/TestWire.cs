@@ -12,8 +12,47 @@ internal static class TestWire
         }
     }
 
+    private static void TestHtml()
+    {
+        const string body = "<b>\u03c0 \U0001f600</b>";
+        byte[] fragment = Encoding.UTF8.GetBytes(body);
+        byte[] html = ClipboardHtml.Encode(fragment);
+        string header = Encoding.ASCII.GetString(html);
+        int first = header.IndexOf("<b>", StringComparison.Ordinal);
+        int last = header.IndexOf("<!--EndFragment-->", StringComparison.Ordinal);
+        Check(header.Contains("StartFragment:" + first.ToString("D10"))
+              && header.Contains("EndFragment:" + last.ToString("D10"))
+              && header.Contains("EndHTML:" + (html.Length - 1).ToString("D10"))
+              && html[html.Length - 1] == 0 && last - first == fragment.Length, "CF_HTML byte offsets");
+        Check(Encoding.UTF8.GetString(ClipboardHtml.Decode(html)) == body, "CF_HTML round trip");
+        byte[] bad = (byte[])html.Clone();
+        bad[first] = 0xff;
+        Check(ClipboardHtml.Decode(bad) == null, "Invalid HTML UTF-8");
+        bad[first] = 0;
+        Check(ClipboardHtml.Decode(bad) == null, "Embedded HTML NUL");
+        foreach (string field in new[] { "StartHTML:", "EndHTML:", "StartFragment:", "EndFragment:" })
+        {
+            bad = (byte[])html.Clone();
+            int offset = header.IndexOf(field, StringComparison.Ordinal) + field.Length;
+            Encoding.ASCII.GetBytes("9999999999", 0, 10, bad, offset);
+            Check(ClipboardHtml.Decode(bad) == null, "Invalid offset " + field);
+        }
+        Array.Resize(ref html, last - 1);
+        Check(ClipboardHtml.Decode(html) == null, "Truncated CF_HTML");
+        WireMessage message;
+        int consumed;
+        byte[] frame = Wire.Encode(WireMessage.ClipboardData(42, Wire.FormatHtml, WireDataStatus.Ok, fragment));
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed) == DecodeStatus.Success
+              && message.Formats == Wire.FormatHtml && Encoding.UTF8.GetString(message.Data) == body,
+              "HTML data round trip");
+        frame[Wire.HeaderSize + Wire.DataHeaderSize] = 0;
+        Check(Wire.TryDecode(frame, 0, frame.Length, out message, out consumed) == DecodeStatus.Invalid,
+              "Embedded HTML NUL on wire");
+    }
+
     private static void Main()
     {
+        TestHtml();
         const string text = "OneNote \u03c0 \U0001f600";
         byte[] frame = Wire.Encode(WireMessage.ClipboardText(text));
         Check(frame[0] == 'V' && frame[1] == 'Q' && frame[2] == 'T'

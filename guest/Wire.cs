@@ -123,13 +123,17 @@ namespace Win10Bridge
         public const int DataHeaderSize = 6;
         public const int MaxTextBytes = 4 * 1024 * 1024;
         public const int MaxPngBytes = 16 * 1024 * 1024;
+        public const int MaxHtmlBytes = 16 * 1024 * 1024;
         public const int MaxImagePixels = 16 * 1024 * 1024;
         public const int MaxFrameSize = HeaderSize + DataHeaderSize + MaxPngBytes;
 
         public const uint FeatureLazy = 1u << 0;
+        public const uint FeatureHtml = 1u << 1;
         public const byte FormatText = 1 << 0;
         public const byte FormatImagePng = 1 << 1;
-        public const byte FormatMask = FormatText | FormatImagePng;
+        public const byte FormatHtml = 1 << 2;
+        public const byte LegacyFormats = FormatText | FormatImagePng;
+        public const byte FormatMask = LegacyFormats | FormatHtml;
 
         private static readonly byte[] Magic = new byte[]
         {
@@ -143,7 +147,7 @@ namespace Win10Bridge
 
         public static bool IsSingleFormat(byte format)
         {
-            return format == FormatText || format == FormatImagePng;
+            return format == FormatText || format == FormatImagePng || format == FormatHtml;
         }
 
         public static bool HasPngSignature(byte[] bytes, int offset, int count)
@@ -402,7 +406,7 @@ namespace Win10Bridge
             return DecodeStatus.Success;
         }
 
-        private static bool ValidDataContent(byte format, WireDataStatus status, byte[] bytes,
+        internal static bool ValidDataContent(byte format, WireDataStatus status, byte[] bytes,
                                              int offset, int count)
         {
             if (!IsSingleFormat(format))
@@ -417,9 +421,14 @@ namespace Win10Bridge
             {
                 return false;
             }
-            if (format == FormatText)
+            if (format == FormatText || format == FormatHtml)
             {
-                if (count > MaxTextBytes)
+                if (count > (format == FormatHtml ? MaxHtmlBytes : MaxTextBytes))
+                {
+                    return false;
+                }
+                if (format == FormatHtml
+                    && (count == 0 || Array.IndexOf(bytes, (byte)0, offset, count) >= 0))
                 {
                     return false;
                 }

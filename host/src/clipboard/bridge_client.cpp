@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -142,13 +143,15 @@ void BridgeClient::attachClipboard() {
 void BridgeClient::onTransportConnected() {
     incoming_.clear();
     peerLazy_ = false;
+    peerFormats_ = wire::LegacyFormats;
     clearGuestOfferState(true);
-    sendMessage(wire::ClipboardCaps{wire::FeatureLazy, false});
+    sendMessage(wire::ClipboardCaps{wire::Features, false});
 }
 
 void BridgeClient::onTransportDisconnected() {
     incoming_.clear();
     peerLazy_ = false;
+    peerFormats_ = wire::LegacyFormats;
     invalidateHostSelection();
     const bool hadGuestOffer = hasGuestOffer_;
     clearGuestOfferState(true);
@@ -268,16 +271,21 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
 
     if (const auto *caps = std::get_if<wire::ClipboardCaps>(&message)) {
         peerLazy_ = (caps->features & wire::FeatureLazy) != 0;
+        peerFormats_ = peerLazy_ && (caps->features & wire::FeatureHtml) != 0 ? wire::FormatMask
+                                                                              : wire::LegacyFormats;
         if (debugEnabled()) {
             qInfo() << "clipboard: negotiated lazy=" << peerLazy_ << "ack=" << caps->ack;
         }
         if (!caps->ack) {
             const bool hadGuestOffer = hasGuestOffer_;
+            if (hasHostOffer_) {
+                invalidateHostSelection();
+            }
             clearGuestOfferState(true);
             if (hadGuestOffer && host_->supportsLazyOffer()) {
                 host_->setOffer(0);
             }
-            sendMessage(wire::ClipboardCaps{wire::FeatureLazy, true});
+            sendMessage(wire::ClipboardCaps{wire::Features, true});
         }
         return true;
     }
@@ -305,7 +313,8 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
     if (const auto *offer = std::get_if<wire::ClipboardOffer>(&message)) {
         peerLazy_ = true;
         clearGuestOfferState(true);
-        if (offer->formats == 0) {
+        const std::uint8_t formats = offer->formats & peerFormats_;
+        if (formats == 0) {
             if (host_->supportsLazyOffer()) {
                 host_->setOffer(0);
             }
@@ -314,18 +323,19 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
         invalidateHostSelection();
         hasGuestOffer_   = true;
         guestGeneration_ = offer->generation;
-        guestFormats_    = offer->formats;
+        guestFormats_    = formats;
         if (debugEnabled()) {
             qInfo() << "clipboard: guest offer gen=" << offer->generation
                     << "formats=" << offer->formats;
         }
         if (host_->supportsLazyOffer()) {
-            host_->setOffer(offer->formats);
+            host_->setOffer(formats);
             return true;
         }
 
-        const std::uint8_t format =
-            (offer->formats & wire::FormatImagePng) != 0 ? wire::FormatImagePng : wire::FormatText;
+        const std::uint8_t format = (formats & wire::FormatImagePng) != 0 ? wire::FormatImagePng
+                                    : (formats & wire::FormatText) != 0   ? wire::FormatText
+                                                                          : wire::FormatHtml;
         PendingGuestFetch fetch;
         fetch.format       = format;
         fetch.deliverEager = true;
@@ -347,14 +357,15 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
         peerLazy_                      = true;
         const std::uint32_t generation = request->generation;
         const std::uint8_t format      = request->format;
-        if (!hasHostOffer_ || generation != hostGeneration_ || (hostFormats_ & format) == 0) {
+        if (!hasHostOffer_ || generation != hostGeneration_ ||
+            (hostFormats_ & peerFormats_ & format) == 0) {
             sendMessage(wire::ClipboardData{generation, format, wire::DataStatus::Unavailable, {}});
             return true;
         }
         QPointer<BridgeClient> guard(this);
         host_->readSelection(
             format, [guard, generation, format](std::optional<std::vector<std::uint8_t>> data) {
-            if (!guard || guard->destroying_) {
+            if (!guard || guard->destroying_ || (guard->peerFormats_ & format) == 0) {
                 return;
             }
             if (!data || !guard->hasHostOffer_ || generation != guard->hostGeneration_) {
@@ -396,11 +407,7 @@ bool BridgeClient::handleMessage(const wire::Message &message) {
             host_->setData(data->format, data->payload);
             return true;
         }
-        if (data->format == wire::FormatText) {
-            cachedGuestText_ = data->payload;
-        } else {
-            cachedGuestPng_ = data->payload;
-        }
+        cachedGuestData_[data->format] = data->payload;
         for (std::uint64_t id : transferIds) {
             host_->completeTransfer(id, data->payload);
         }
@@ -415,6 +422,7 @@ void BridgeClient::handleHostSelectionChanged(std::uint8_t formats) {
         return;
     }
     clearGuestOfferState(true);
+    formats &= peerFormats_;
     hasHostOffer_ = formats != 0;
     ++hostGeneration_;
     hostFormats_ = formats;
@@ -453,12 +461,8 @@ void BridgeClient::handleHostTransferRequest(std::uint64_t transferId, std::uint
     if (destroying_ || !host_) {
         return;
     }
-    if (format == wire::FormatText && cachedGuestText_.has_value()) {
-        host_->completeTransfer(transferId, *cachedGuestText_);
-        return;
-    }
-    if (format == wire::FormatImagePng && cachedGuestPng_.has_value()) {
-        host_->completeTransfer(transferId, *cachedGuestPng_);
+    if (const auto it = cachedGuestData_.find(format); it != cachedGuestData_.end()) {
+        host_->completeTransfer(transferId, it->second);
         return;
     }
     if (!hasGuestOffer_ || (guestFormats_ & format) == 0 || !isConnected()) {
@@ -512,8 +516,7 @@ void BridgeClient::clearGuestOfferState(bool cancelTransfers) {
     hasGuestOffer_   = false;
     guestGeneration_ = 0;
     guestFormats_    = 0;
-    cachedGuestText_.reset();
-    cachedGuestPng_.reset();
+    cachedGuestData_.clear();
 
     if (cancelTransfers && host_) {
         for (const auto &fetch : fetches) {

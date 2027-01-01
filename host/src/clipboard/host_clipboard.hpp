@@ -68,6 +68,7 @@ class AsyncPngEncoder final : public QObject {
 
 bool validImageDimensions(int width, int height) noexcept;
 bool validPngPayload(std::span<const std::uint8_t> bytes);
+bool normalizeClipboardHtml(wire::Bytes &bytes);
 
 std::unique_ptr<HostClipboard> createHostClipboard(QObject *parent = nullptr);
 std::unique_ptr<HostClipboard> createQtClipboard(QObject *parent = nullptr);

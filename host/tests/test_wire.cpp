@@ -160,6 +160,22 @@ void testLazyControlAndDataFrames() {
     CHECK(
         (std::get<ClipboardData>(std::get<vqt::wire::DecodedFrame>(decodedOk).message) == okData));
 
+    const ClipboardData html{
+        42, vqt::wire::FormatHtml, DataStatus::Ok, {'<', 'p', '>', 0xcf, 0x80}};
+    const auto htmlBytes = encode(html);
+    CHECK(std::get<ClipboardData>(
+              std::get<vqt::wire::DecodedFrame>(vqt::wire::decodeFrame(htmlBytes)).message) ==
+          html);
+    auto corruptHtml   = htmlBytes;
+    corruptHtml.back() = 0xff;
+    expectError(vqt::wire::decodeFrame(corruptHtml), FrameError::InvalidUtf8);
+    corruptHtml.back() = 0;
+    expectError(vqt::wire::decodeFrame(corruptHtml), FrameError::InvalidPayload);
+    expectEncodeError(
+        vqt::wire::encodeFrame(ClipboardData{42, vqt::wire::FormatHtml, DataStatus::Ok,
+                                             Bytes(vqt::wire::MaxHtmlBytes + 1, 'a')}),
+        FrameError::PayloadTooLarge);
+
     const ClipboardData unavail{42, vqt::wire::FormatText, DataStatus::Unavailable, {}};
     const auto unavailBytes   = encode(unavail);
     const auto decodedUnavail = vqt::wire::decodeFrame(unavailBytes);
