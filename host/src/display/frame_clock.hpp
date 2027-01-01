@@ -111,8 +111,8 @@ class FrameClock {
         const auto phaseSinceVb = ((predSwap - last_) % period_ + period_) % period_;
         const auto remToVb      = period_ - phaseSinceVb;
 
-        const bool distinctFrame =
-            !lastPhaseSample_ || now < lastPhaseSample_ || now - lastPhaseSample_ >= period_ / 2;
+        const auto sampleGap     = now - lastPhaseSample_;
+        const bool distinctFrame = !lastPhaseSample_ || sampleGap < 0 || sampleGap >= period_ / 2;
         if (distinctFrame) lastPhaseSample_ = now;
 
         if (!shifted_) {
@@ -128,7 +128,12 @@ class FrameClock {
             if (!shifted_) return 0;
         } else {
             if (phaseSinceVb >= postUs && remToVb >= exitUs) {
-                if (distinctFrame && ++safeStreak_ >= ExitStreak) {
+                // Across a pause there's no previous frame competing for this VBlank.
+                // Keep the latch near wraparound, where jitter can cross the cutoff again.
+                const bool paused = sampleGap > std::max(BurstResetGapUs, 2 * period_);
+                if (paused) safeStreak_ = 0;
+                const bool safeRestart = paused && phaseSinceVb > wrapSafeUs;
+                if (safeRestart || (distinctFrame && ++safeStreak_ >= ExitStreak)) {
                     shifted_    = false;
                     safeStreak_ = 0;
                     return 0;

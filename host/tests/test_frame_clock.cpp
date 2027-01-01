@@ -116,6 +116,27 @@ void testHysteresisPreventsOscillationAtCutoffEdge() {
     CHECK(!clock.phaseShifted());
 }
 
+void testSafeResumeAfterPause() {
+    vqt::FrameClock clock;
+    constexpr std::int64_t period = 16666;
+    constexpr std::int64_t start  = 100000;
+    clock.presented(start, period);
+    auto waitBeforeVBlank = [&](int cycle, std::int64_t remaining) {
+        return clock.wait(start + cycle * period - clock.swapLeadUs() - remaining, false);
+    };
+
+    CHECK(waitBeforeVBlank(1, 800).delayUs == 0);
+    CHECK(waitBeforeVBlank(2, 800).kind == vqt::WaitKind::Phase);
+    // Ordinary jitter during a continuous 60 Hz stream still needs hysteresis.
+    CHECK(waitBeforeVBlank(3, 2400).kind == vqt::WaitKind::Phase);
+    // A pause alone does not make a swap near the cutoff safe.
+    CHECK(waitBeforeVBlank(7, 800).kind == vqt::WaitKind::Phase);
+    // With four cycles between frames, a safe swap cannot collide with the previous one.
+    CHECK(waitBeforeVBlank(11, 2400).delayUs == 0);
+    CHECK(!clock.phaseShifted());
+    CHECK(waitBeforeVBlank(12, 1900).delayUs == 0);
+}
+
 void testWraparoundAcrossVBlankIsContinuous() {
     vqt::FrameClock clock;
     constexpr std::int64_t period = 4167;
@@ -168,6 +189,16 @@ void testRegionCJitterWhileShiftedDoesNotAddFullPeriod() {
     const auto back = clock.wait(100000 + 4 * period - 700 - 700, false);
     CHECK(back.delayUs == 1050);
     CHECK(clock.phaseShifted());
+
+    // Three safe frames before a pause must not count towards the next streak.
+    for (int cycle = 5; cycle <= 7; ++cycle)
+        CHECK(clock.wait(100000 + cycle * period - 700 + 500, false).delayUs == 0);
+    CHECK(clock.phaseShifted());
+
+    // Resuming just past VBlank still belongs to the same cutoff window.
+    CHECK(clock.wait(100000 + 20 * period - 700 + 500, false).delayUs == 0);
+    CHECK(clock.phaseShifted());
+    CHECK(clock.wait(100000 + 21 * period - 700 - 700, false).delayUs == 1050);
 }
 
 void testClusterSubFramesDoNotDoubleCountPhaseStreaks() {
@@ -245,6 +276,7 @@ int main() {
     testSafePhasePassesThrough();
     testDangerPhaseEntersShiftAndTargetsPostVBlank();
     testHysteresisPreventsOscillationAtCutoffEdge();
+    testSafeResumeAfterPause();
     testWraparoundAcrossVBlankIsContinuous();
     testRegionCJitterWhileShiftedDoesNotAddFullPeriod();
     testClusterSubFramesDoNotDoubleCountPhaseStreaks();
