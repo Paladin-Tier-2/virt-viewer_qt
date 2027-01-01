@@ -152,7 +152,7 @@ See [accelerated-display.md](accelerated-display.md) for graphics architecture a
 ## Updating the Windows clipboard agent
 
 - **Linux** requires Python 3, `libvirt` and `libvirt_qemu` Python bindings, and guest-agent access on `qemu:///system`.
-- **Windows** requires QEMU Guest Agent, Windows PowerShell, the .NET Framework 4 compiler, and an enabled `VQT-M3-Agent` logon task. The installed agent must be on the same volume as `%ProgramFiles%`.
+- **Windows** requires QEMU Guest Agent, Windows PowerShell, the .NET Framework 4 compiler, and the [configured `VQT-M3-Agent` logon task](SETUP.md#start-at-logon).
 
 [Start the VM](SETUP.md#launch) and sign in to Windows. From a trusted checkout on Linux, run these commands in order. Append `--domain NAME` to each command if the domain differs from `win10`.
 
@@ -163,5 +163,7 @@ See [accelerated-display.md](accelerated-display.md) for graphics architecture a
 ```
 
 For signed builds, add `--signing-thumbprint HEX` to `install` using a trusted code-signing certificate with a private key in the Windows machine store.
+
+If installation is interrupted, the guest command may still be running. Verify before retrying. After verification, test clipboard transfer in both directions.
 
 **Rollback** — Run `./guest/deploy.py rollback` to restore the previous agent, then run `./guest/deploy.py verify` again.
