@@ -14,3 +14,25 @@
        };
        VkResult result =
           vk->CreateFence(dev->base.handle.device, &create_info, NULL, &sync->fence);
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -631,3 +631,3 @@
+ vkr_dispatch_vkGetPhysicalDeviceFeatures2(
+-   UNUSED struct vn_dispatch_context *dispatch,
++   struct vn_dispatch_context *dispatch,
+    struct vn_command_vkGetPhysicalDeviceFeatures2 *args)
+@@ -640,2 +640,14 @@
+    vk->GetPhysicalDeviceFeatures2(args->physicalDevice, args->pFeatures);
++
++   /* Yttrium's interlocked R16 XOR masks leave streaks in Direct2D on NVIDIA.
++    * Let it use its existing coverage fallback for this device only. */
++   const struct vkr_context *ctx = dispatch->data;
++   if (physical_dev->properties.vendorID == 0x10de && ctx->instance_name &&
++       !strcmp(ctx->instance_name, "yttrium")) {
++      VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT *interlock = vkr_find_struct(
++         args->pFeatures->pNext,
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT);
++      if (interlock)
++         interlock->fragmentShaderPixelInterlock = VK_FALSE;
++   }
+ }
