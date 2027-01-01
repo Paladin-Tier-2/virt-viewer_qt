@@ -139,54 +139,17 @@ See [accelerated-display.md](accelerated-display.md) for graphics architecture a
 
 ## Updating the Windows clipboard agent
 
-### From Linux
+- **Linux** requires Python 3, `libvirt` and `libvirt_qemu` Python bindings, and guest-agent access on `qemu:///system`.
+- **Windows** requires QEMU Guest Agent, Windows PowerShell, the .NET Framework 4 compiler, and an enabled `VQT-M3-Agent` logon task. The installed agent must be on the same volume as `%ProgramFiles%`.
 
-Start Windows through the installed viewer (Meta+O) and sign in. The host
-needs Python 3, the libvirt Python bindings including libvirt_qemu and permission
-to use the QEMU Guest Agent on qemu:///system. The guest needs QEMU Guest
-Agent, Windows PowerShell, the .NET Framework 4 compiler and the existing
-enabled VQT-M3-Agent logon task. Use a trusted checkout. The guest agent runs
-the build commands with system privileges.
+[Start the VM](SETUP.md#launch) and sign in to Windows. From a trusted checkout on Linux, run these commands in order. Append `--domain NAME` to each command if the domain differs from `win10`.
 
-~~~sh
+```sh
 ./guest/deploy.py test
 ./guest/deploy.py install
 ./guest/deploy.py verify
-./guest/deploy.py rollback
-~~~
+```
 
-Run each command separately. The default domain is win10. Use --domain NAME
-for a running test guest. Test transfers just the compiler inputs, checks
-their SHA-256 hashes, builds and runs TestWire, then tests file replacement
-and rollback inside the temporary folder with a simulated task. Install
-runs the same compiler and wire tests before updating the real agent.
-For a signed build use ./guest/deploy.py install --signing-thumbprint HEX
-with a trusted machine code-signing certificate and its private key.
-Verify checks the installed release recorded inside Windows. Rebuilding
-the Linux viewer is independent and uses the normal CMake commands above.
-If the transport disconnects during installation, verify before retrying.
+For signed builds, add `--signing-thumbprint HEX` to `install` using a trusted code-signing certificate with a private key in the Windows machine store.
 
-### From Windows
-
-Use an elevated Windows PowerShell session with an interactive user signed in,
-the .NET Framework 4 compiler, and an existing enabled VQT-M3-Agent logon task.
-Run from a trusted copy of guest/ on the same volume as Program Files and
-ProgramData. Test in a disposable Windows VM first with .\build.ps1, which
-runs TestWire before building the executable. For a signed deployment, supply
-the thumbprint of an existing trusted machine code-signing certificate with
-a private key.
-
-~~~powershell
-.\deploy.ps1 -Mode Install -SigningThumbprint $thumbprint
-.\deploy.ps1 -Mode Verify
-.\deploy.ps1 -Mode Rollback
-~~~
-
-Omit -SigningThumbprint only for an unsigned local installation. Install builds
-and tests the agent, saves a hash-checked backup under Program Files\VirtViewerQt\Clipboard,
-replaces the scheduled executable and starts it. A failed startup restores the
-previous file. Verify checks the active desktop process path, task state and
-installed SHA-256 against agent.json. Rollback swaps the previous release back.
-For an end-to-end check, cold start through the installed viewer, verify again
-and paste rich text in both directions. Starting the VM directly with virsh
-does not supply the Venus renderer socket.
+**Rollback** — Run `./guest/deploy.py rollback` to restore the previous agent, then run `./guest/deploy.py verify` again.
