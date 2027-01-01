@@ -193,16 +193,12 @@ Before you start, confirm that the domain has a virtio-serial controller and the
 
 ### Start at logon
 
-1. Copy `win10-bridge-agent.exe` to a permanent location.
-2. Press `Win+R` inside Windows and enter:
+1. Copy `win10-bridge-agent.exe` to `%ProgramData%\VirtViewerQt\Clipboard\bin\win10-bridge-agent.exe`. Create the directories if needed and keep the installed executable on the same volume as `%ProgramFiles%`.
+2. In Task Scheduler, create an enabled task named `VQT-M3-Agent` in the root Task Scheduler Library. Select your Windows desktop account, **Run only when user is logged on**, and an enabled **At log on** trigger for that account.
+3. Add a single **Start a program** action with the full, expanded path to the executable. Select **Run with highest privileges** if the serial device requires administrator access.
+4. Close the manually launched agent, remove any old Startup-folder shortcut for it, then run the task and test clipboard sync.
 
-   ```text
-   shell:startup
-   ```
-
-3. Create a shortcut to the executable in the opened folder.
-
-If the agent requires administrator privileges, use Task Scheduler instead.
+See [Updating the Windows clipboard agent](DEVELOPMENT.md#updating-the-windows-clipboard-agent) for subsequent updates.
 
 ## Dynamic resolution
 
