@@ -1,2 +1,14 @@
+If:
+  PathMatch: (host|tools)/.*
 CompileFlags:
   CompilationDatabase: build
+---
+If:
+  PathMatch: host/.*\.(cpp|hpp)
+CompileFlags:
+  Add: [-Werror=dangling, -Werror=range-loop-construct, -Werror=pessimizing-move]
+Diagnostics:
+  ClangTidy:
+    Add:
+      - bugprone-unused-raii
+      - performance-move-const-arg

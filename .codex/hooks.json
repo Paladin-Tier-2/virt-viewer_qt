@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "parent=$(git rev-parse --show-superproject-working-tree) && common=$(git -C \"${parent:-.}\" rev-parse --path-format=absolute --git-common-dir) && exec python3 -I \"$common/../.codex/guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Checking worktree and existing changes"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "parent=$(git rev-parse --show-superproject-working-tree) && common=$(git -C \"${parent:-.}\" rev-parse --path-format=absolute --git-common-dir) && exec python3 -I \"$common/../.codex/guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Checking project and worktree boundaries"
+          }
+        ]
+      }
+    ]
+  }
+}
