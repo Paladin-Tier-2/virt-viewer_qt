@@ -5,7 +5,7 @@ interface instead of SPICE or VNC. This bad boy can target Linux/Wayland hosts r
 accelerated Windows guests (with experimental paravirtualized drivers), with direct DMA-BUF presentation and native laptop touchpad input (optional), where `virt-viewer` falls back to GTK/SPICE and emulated mouse wheels.
 
 <p align="center">
-  <img width="800" alt="virt-viewer-qt"
+  <img width="600" alt="virt-viewer-qt"
        src="https://github.com/user-attachments/assets/3aec06b9-9e06-42fe-bb62-2d7b98051593" />
 </p>
 
