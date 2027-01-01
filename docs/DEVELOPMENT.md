@@ -64,6 +64,18 @@ clangd --check=host/src/display/display_widget.cpp
 
 ## Diagnostics
 
+### Presentation overlay
+
+Press F10 to toggle the Wayland presentation overlay. It shows FPS, average and maximum frame time over the last 100 intervals, with orange bars marking gaps longer than 1.5 refresh periods. The rolling history resets after a gap of at least 500 ms or a refresh period change.
+
+Each F10 session saves a presentation feedback CSV and a matching `.csv.trace` to `~/.cache/virt-viewer-qt/frames/` (or under `$XDG_CACHE_HOME`). F10 logs both files together automatically without requiring `VQT_FRAME_TRACE=1`, which separately enables terminal tracing. In the CSV, subtract consecutive distinct positive `presented_us` timestamps to get frame intervals in microseconds. Discarded frames have a separate flag and no presentation timestamp.
+
+The `.csv.trace` records input activity, DMA-BUF arrivals, snapshot submission, fence replies, Qt paint/composition/swap and Wayland feedback. The first timestamp on each line is the viewer's monotonic event time in microseconds, and the `presented` value is the compositor's presentation time. Run `scroll_trace.py` on the trace file to compare matching frames during active input.
+
+```sh
+python3 tools/scroll_trace.py PATH.csv.trace
+```
+
 ### Continuous scrolling
 
 Compositor timestamps require matching Qt Gui QPA headers, a C compiler, `wayland-client`, `wayland-protocols`, and `wayland-scanner`.
@@ -89,7 +101,7 @@ Compare saved runs (Python 3.10+):
 python3 tools/scroll_trace.py build/scroll-*.log
 ```
 
-Direct viewer launches require `VQT_FRAME_TRACE=1` to enable tracing.
+Direct viewer launches require `VQT_FRAME_TRACE=1` to enable terminal tracing.
 
 ### Reading a trace
 

@@ -18,6 +18,7 @@ accelerated Windows guests (with experimental paravirtualized drivers), with dir
 - Native Windows Precision Touchpad support with smooth panning, inertia, and pinch-to-zoom.
 - High-resolution mouse scrolling with configurable sensitivity.
 - Bidirectional text and image clipboard synchronization.
+- FPS & frame-time overlay (F10)
 
 ### Why?
 Because the GTK virt-viewer honestly leaves a lot to be desired after using it for a year with KDE. For example, sometimes it will refuse to launch at the correct resolution and launch at the lowest res Windows can default to because fractional scaling scares it.
