@@ -1,17 +1,20 @@
 """Codex PreToolUse policy for virt-viewer-qt and its linked worktrees."""
 
 import ast
+import fcntl
 import itertools
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from functools import cache
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
+INDEX_LOCK = PROJECT / ".git/index.lock"
 PATCH_PATH = re.compile(
     r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE
 )
@@ -69,6 +72,43 @@ def worktrees():
     return trees
 
 
+def boot_time():
+    """Return the Linux boot timestamp, failing closed if it is unavailable."""
+    for line in Path("/proc/stat").read_text().splitlines():
+        if line.startswith("btime "):
+            return int(line.split()[1])
+    deny("Cannot establish when the system booted.")
+
+
+def clear_stale_index_lock():
+    """Remove only an unused, empty primary index lock left from a previous boot."""
+    directory = os.open(INDEX_LOCK.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # Two recoveries must not both validate the same lock before unlinking it.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.lstat(INDEX_LOCK.name, dir_fd=directory)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or info.st_size
+            or info.st_ctime >= boot_time()
+        ):
+            deny(f"Refusing to remove an unverified index lock at {INDEX_LOCK}.")
+
+        users = subprocess.run(
+            ["fuser", INDEX_LOCK], check=False, capture_output=True, timeout=3
+        )
+        if users.returncode != 1 or users.stdout or users.stderr:
+            deny(f"Cannot confirm that {INDEX_LOCK} is unused.")
+        if os.lstat(INDEX_LOCK.name, dir_fd=directory) != info:
+            deny(f"Index lock changed during inspection at {INDEX_LOCK}.")
+        os.unlink(INDEX_LOCK.name, dir_fd=directory)
+        print(f"Removed stale index lock at {INDEX_LOCK}.")
+    finally:
+        os.close(directory)
+
+
 def resolve(cwd, name):
     """Resolve relative paths and existing symlinks before deciding where an edit lands."""
     return (cwd / Path(os.path.expandvars(name)).expanduser()).resolve()
@@ -110,6 +150,11 @@ def check_target(path):
     if path.is_relative_to(root / "build"):
         return
     if branch in {"main", "master", "detached HEAD"}:
+        if path == INDEX_LOCK:
+            deny(
+                "Stop Git activity first. For a lock left before reboot, run "
+                f"python3 -I {shlex.quote(__file__)} --clear-stale-index-lock"
+            )
         deny(
             f"{root} is on {branch}. Use an existing feature branch or create a "
             "linked worktree with git worktree add -b <branch> <path> HEAD."
@@ -335,6 +380,11 @@ def session_context(cwd):
 
 def main():
     """Use the execution directory reported by Codex, independent of the hook's cwd."""
+    if sys.argv[1:]:
+        if sys.argv[1:] != ["--clear-stale-index-lock"]:
+            deny("Unsupported arguments.")
+        clear_stale_index_lock()
+        return
     event = json.load(sys.stdin)
     cwd = Path(event["cwd"]).resolve()
     if event["hook_event_name"] == "SessionStart":
@@ -356,6 +406,6 @@ if __name__ == "__main__":
         KeyError,
         TypeError,
         OSError,
-        subprocess.CalledProcessError,
+        subprocess.SubprocessError,
     ) as error:
         deny(f"Could not check the project boundaries: {error}")

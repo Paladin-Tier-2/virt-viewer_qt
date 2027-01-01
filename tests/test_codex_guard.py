@@ -1,11 +1,16 @@
 """Exercise the actual Codex commands against disposable Git worktrees."""
 
+import fcntl
+import importlib.util
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HOOKS = Path(__file__).resolve().parents[1] / ".codex"
 
@@ -51,6 +56,9 @@ class CodexGuard(unittest.TestCase):
         config = cls.main / ".codex"
         config.mkdir()
         shutil.copy(HOOKS / "guard.py", config)
+        spec = importlib.util.spec_from_file_location("guard", config / "guard.py")
+        cls.guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.guard)
         cls.hooks = json.loads((HOOKS / "hooks.json").read_bytes())["hooks"]
         (cls.feature / "back").symlink_to(cls.main)
         (cls.feature / "host").mkdir()
@@ -84,6 +92,97 @@ class CodexGuard(unittest.TestCase):
     def test_startup(self):
         self.assertIn("feat/work", self.run_hook(self.feature))
         self.assertIn("main", self.run_hook(self.main))
+
+    def test_index_lock_recovery(self):
+        lock = self.main / ".git/index.lock"
+        lock.touch()
+        self.addCleanup(lock.unlink, missing_ok=True)
+        message = self.run_hook(self.main, "unlink .git/index.lock", blocked=True)
+        self.assertIn("--clear-stale-index-lock", message)
+        self.run_hook(self.feature, message.split("run ", 1)[1])
+        self.run_hook(self.main, "git merge --ff-only origin/main")
+        script = self.main / ".codex/guard.py"
+        command = [sys.executable, "-I", script, "--clear-stale-index-lock"]
+        result = subprocess.run(
+            command, cwd=self.feature, check=False, capture_output=True
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"unverified index lock", result.stderr)
+        result = subprocess.run(
+            [*command, "extra"], check=False, capture_output=True, input=b""
+        )
+        self.assertIn(b"Unsupported arguments", result.stderr)
+        directory = os.open(lock.parent, os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run(command, check=False, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn(b"unverified index lock", result.stderr)
+        finally:
+            os.close(directory)
+
+        # Simulate a reboot without changing the clock or any real Git lock.
+        with patch.object(self.guard, "boot_time", return_value=float("inf")):
+            with lock.open(), self.assertRaises(SystemExit):
+                self.guard.clear_stale_index_lock()
+            self.assertTrue(lock.exists())
+            self.guard.clear_stale_index_lock()
+            self.assertFalse(lock.exists())
+
+    def test_index_lock_replaced_during_check(self):
+        lock = self.main / ".git/index.lock"
+        lock.touch()
+        original = lock.stat().st_ino
+        self.addCleanup(lock.unlink, missing_ok=True)
+
+        def replace_lock(args, **kwargs):
+            replacement = lock.with_suffix(".new")
+            replacement.touch()
+            replacement.replace(lock)
+            return subprocess.CompletedProcess(args, 1, b"", b"")
+
+        with (
+            patch.object(self.guard, "boot_time", return_value=float("inf")),
+            patch.object(subprocess, "run", replace_lock),
+            self.assertRaises(SystemExit),
+        ):
+            self.guard.clear_stale_index_lock()
+        self.assertNotEqual(lock.stat().st_ino, original)
+
+    def test_index_lock_requires_usage_check(self):
+        lock = self.main / ".git/index.lock"
+        lock.touch()
+        self.addCleanup(lock.unlink, missing_ok=True)
+        error = subprocess.CompletedProcess(["fuser"], 1, b"", b"cannot inspect file")
+        with (
+            patch.object(self.guard, "boot_time", return_value=float("inf")),
+            patch.object(subprocess, "run", return_value=error),
+            self.assertRaises(SystemExit),
+        ):
+            self.guard.clear_stale_index_lock()
+        self.assertTrue(lock.exists())
+
+    def test_index_lock_rejects_unsafe_files(self):
+        lock = self.main / ".git/index.lock"
+        self.addCleanup(lock.unlink, missing_ok=True)
+        with patch.object(self.guard, "boot_time", return_value=float("inf")):
+            lock.write_bytes(b"partial index")
+            with self.assertRaises(SystemExit):
+                self.guard.clear_stale_index_lock()
+            self.assertEqual(lock.read_bytes(), b"partial index")
+            lock.unlink()
+            other = self.main / "other"
+            other.touch()
+            self.addCleanup(other.unlink)
+            lock.symlink_to(other)
+            with self.assertRaises(SystemExit):
+                self.guard.clear_stale_index_lock()
+            self.assertTrue(lock.is_symlink())
+            lock.unlink()
+            lock.hardlink_to(other)
+            with self.assertRaises(SystemExit):
+                self.guard.clear_stale_index_lock()
+            self.assertTrue(lock.samefile(other))
 
     def test_patch_checks_every_destination(self):
         for cwd in (self.main, self.detached):
