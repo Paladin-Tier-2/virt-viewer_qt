@@ -1,4 +1,5 @@
 #include "display/display_widget.hpp"
+#include "display/frame_trace.hpp"
 #include "input/ptp_input.hpp"
 #include "input/ptp_wire.hpp"
 #include "test_support.hpp"
@@ -347,6 +348,7 @@ void testHoverRawTouchpadWithoutFocus() {
 
     slots[0] = vqt::ptp::RawSlot{true, 10, 1500, 1200};
     slots[1] = vqt::ptp::RawSlot{true, 11, 2000, 1200};
+    vqt::frameEvents.start();
     vqt::PtpInputTestAccess::injectRawSync(ptp, slots);
     slots[0].y += 310;
     slots[1].y += 310;
@@ -367,6 +369,13 @@ void testHoverRawTouchpadWithoutFocus() {
     CHECK(ptpServer.frameCount() == 3);
     CHECK(ptpServer.frameAt(2).contacts[0].tipSwitch);
     CHECK(ptpServer.frameAt(2).contacts[0].y - ptpServer.frameAt(1).contacts[0].y == 200);
+
+    std::vector<std::int64_t> travel;
+    for (const auto &event : vqt::frameEvents.take(true)) {
+        if (std::strcmp(event.name, "evdev-sync") == 0 && event.extra)
+            travel.push_back(event.value);
+    }
+    CHECK(travel == std::vector<std::int64_t>({0, 10000, 10000}));
 
     // Moving cursor out immediately deactivates and cancels held contacts.
     QEvent leave(QEvent::Leave);

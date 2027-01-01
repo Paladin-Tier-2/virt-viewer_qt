@@ -52,6 +52,8 @@ class RawPtpModel {
 
     bool active() const noexcept { return active_.has_value(); }
 
+    float totalTravelMm() const noexcept { return active_ ? active_->totalTravelMm : 0.0F; }
+
     const RawPadGeometry &geometry() const noexcept { return geometry_; }
 
   private:

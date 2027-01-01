@@ -13,6 +13,7 @@
 #include <QWheelEvent>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -232,8 +233,14 @@ void PtpInput::onRawSync(const ptp::RawSlotSnapshot &slots) {
     if (!rawModel_) {
         return;
     }
-    if (rawTargetActive_) traceFrame(0, "evdev-sync");
-    const auto frames = rawModel_->onSync(slots, rawTargetActive_, nowNs());
+    const bool tracing = rawTargetActive_ && traceFrames();
+    const auto before  = tracing ? rawModel_->totalTravelMm() : 0.0F;
+    const auto frames  = rawModel_->onSync(slots, rawTargetActive_, nowNs());
+    if (tracing) {
+        // Record travel in micrometres without storing finger positions. Lifting resets the total.
+        const auto step = std::max(0.0F, rawModel_->totalTravelMm() - before);
+        traceFrame(0, "evdev-sync", std::lround(step * 1000), rawModel_->active());
+    }
     if (!frames.empty()) {
         sendFrames(frames, FrameSource::Evdev);
     }

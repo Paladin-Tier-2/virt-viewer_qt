@@ -1,4 +1,5 @@
 """Regression cases for scroll stage attribution."""
+
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -55,6 +56,25 @@ vqt-frame 15000 0 keepalive 0 0"""
         self.assertRegex(result, r"PTP contact writes\s+2\s+4.00")
         self.assertRegex(result, r"compose to swapped\s+1\s+0.50")
         self.assertRegex(result, r"Wayland presentations\s+1\s+8.33")
+        self.assertNotIn("PTP mm", result)
+
+    def test_motion_and_holds_during_source_gaps(self):
+        trace = """vqt-frame 1000 0 contact 0 0
+vqt-frame 2000 1 arrival 0 0
+vqt-frame 3000 0 evdev-sync 1000 1
+vqt-frame 4000 0 evdev-sync 250 1
+vqt-frame 5000 0 contact 0 0
+vqt-frame 6000 2 arrival 0 0
+vqt-frame 7000 0 evdev-sync 0 1
+vqt-frame 8000 3 arrival 0 0
+vqt-frame 9000 0 contact 0 0
+vqt-frame 10000 1 presented 4000 4166
+vqt-frame 14000 2 presented 12333 4166
+vqt-frame 18000 3 presented 16500 4166"""
+        result = summary(trace)
+        self.assertIn("PTP mm", result)
+        self.assertRegex(result, r"2\s+4.00\s+-\s+8.33\s+\+4.33\s+1.25")
+        self.assertRegex(result, r"3\s+2.00\s+-\s+4.17\s+\+2.17\s+0.00")
 
     def test_no_timing(self):
         result = summary("\n".join(f"vqt-frame {i} 0 wheel 0 1" for i in range(3)))
