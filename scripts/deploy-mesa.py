@@ -13,10 +13,10 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from guest_agent import Guest
-from mesa_release import MANIFEST, MEMBERS, ROOT, check_package, package_release
+from graphics.guest_agent import Guest
+from graphics.mesa_release import MANIFEST, MEMBERS, ROOT, check_package, package_release
 
-GUEST_SCRIPT = Path(__file__).with_name("mesa-guest.ps1")
+GUEST_SCRIPT = Path(__file__).resolve().parent / "graphics/windows/mesa-guest.ps1"
 
 
 def verify(state: dict, expected: dict) -> int:

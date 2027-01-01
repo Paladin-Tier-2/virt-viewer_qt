@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -15,8 +16,8 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import mesa_release
-from guest_agent import Guest
+from graphics import mesa_release
+from graphics.guest_agent import Guest
 
 spec = importlib.util.spec_from_file_location("deploy", SCRIPTS / "deploy-mesa.py")
 tool = importlib.util.module_from_spec(spec)
@@ -40,6 +41,23 @@ def state(version, inf, dll):
             for name in ("dwm", "ONENOTE")
         ],
     }
+
+
+class DeploymentPaths(unittest.TestCase):
+    def test_release_import_without_package(self):
+        # Exercise the standalone build's imports without starting a driver build.
+        subprocess.run(
+            [sys.executable, "-B", "-c", "import mesa_release"],
+            cwd=SCRIPTS / "graphics",
+            check=True,
+        )
+
+    def test_windows_helpers(self):
+        self.assertEqual(mesa_release.ROOT, SCRIPTS.parent)
+        self.assertTrue(tool.GUEST_SCRIPT.is_file())
+        with patch.object(mesa_release, "Guest") as guest:
+            with mesa_release.signing_guest({}):
+                self.assertTrue(guest.call_args.args[1].is_file())
 
 
 class Deployment(unittest.TestCase):

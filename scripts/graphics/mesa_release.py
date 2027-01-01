@@ -13,9 +13,13 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from guest_agent import Guest
+if __package__:
+    from .guest_agent import Guest
+else:
+    from guest_agent import Guest
 
-ROOT = Path(__file__).resolve().parents[1]
+GRAPHICS = Path(__file__).resolve().parent
+ROOT = GRAPHICS.parent.parent
 MANIFEST = ROOT / "drivers/manifest.toml"
 MESA = ROOT / "virtio-win-mesa"
 YTTRIUM = ROOT / "yttrium-virtio-gpu"
@@ -107,7 +111,7 @@ def build_drivers(kits: Path | None = None) -> Path:
         print(f"Building Yttrium (log: {log})…", flush=True)
         with log.open("w") as stream:
             result = subprocess.run(
-                [ROOT / "scripts/build-yttrium.sh", kits],
+                [GRAPHICS / "yttrium/build-yttrium.sh", kits],
                 check=False,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
@@ -164,7 +168,7 @@ def signing_guest(config: dict):
             )
             started = True
     try:
-        yield Guest(config, ROOT / "scripts/package-mesa.ps1")
+        yield Guest(config, GRAPHICS / "windows/package-mesa.ps1")
     finally:
         if started:
             subprocess.run([sys.executable, "offline.py"], cwd=lab, check=True)
