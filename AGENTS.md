@@ -12,6 +12,12 @@
 
 The objective is to solve the requested problem, not to leave your personal interpretation of the entire project behind.
 
+## Writer output
+
+Treat the writer's output as fixed text. If a technical detail is demonstrably incorrect, verify it against the implementation and apply a targeted literal substitution. Preserve all surrounding prose. Report the correction separately. Do not rewrite for stylistic reasons.
+
+Apply the exported text by script. Check the source and replacement hashes before applying it, reject stale or ambiguous matches and verify the resulting diff.
+
 ## Architecture and organization
 
 - Maintain one canonical checkout per project.
@@ -67,8 +73,11 @@ Use these questions to guide design, implementation and review. Before calling d
 
 ## Code review
 
-- Before committing a non-trivial change, ask Agy for an independent, read-only review of the focused diff and its tests.
-- Explicitly select the mid-tier model (currently Gemini Neon) at XHigh effort with `agy --model gemini-4-neon-xhigh --effort xhigh --mode plan -p "$review_prompt"`. If the model ID changes, check `agy models` and report any unavailable setting instead of silently using the default.
+- Ask ChatGPT and AI Studio for independent, read-only reviews of the same revision before committing a non-trivial change. Include the goal, constraints, relevant files and tests.
+- For a commit already on GitHub, give ChatGPT the repository and full commit ID to inspect. Supply AI Studio with the diff and the files it needs. If a reviewer cannot access the revision, provide the files directly.
+- For uncommitted work, give both reviewers the base commit ID and the exact diff, including staged, unstaged and new files in scope. Never commit or push just to request a review.
+- Verify that both reviewers could read the supplied files. Resend missing or unreadable files before relying on a review.
+- Ask whether the design fits the project and whether any complexity can be removed without losing functionality.
 - Ask for concrete bugs, regressions and missing tests with file and line references. Check each finding against the code, fix confirmed issues and rerun the affected tests.
 
 ## Git
