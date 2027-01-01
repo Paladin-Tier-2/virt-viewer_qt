@@ -9,12 +9,6 @@ accelerated Windows guests (with experimental paravirtualized drivers), with dir
        src="https://github.com/user-attachments/assets/3aec06b9-9e06-42fe-bb62-2d7b98051593" />
 </p>
 
-Press **F10** to toggle the Wayland presentation overlay. It shows FPS, average and maximum frame time over the last 100 intervals. Orange bars mark gaps longer than 1.5 refresh periods. A pause of 500 ms starts a fresh sample on the next frame.
-
-Each F10 session saves presentation feedback to `~/.cache/virt-viewer-qt/frames/` (or under `$XDG_CACHE_HOME`). Subtract consecutive distinct positive `presented_us` timestamps to get frame intervals in microseconds. Discarded frames have a separate flag and no presentation timestamp.
-
-While F10 is on, a matching `.csv.trace` records input activity, DMA-BUF arrivals, snapshot submission, fence replies, Qt paint/composition/swap and Wayland feedback. Run `python3 tools/scroll_trace.py PATH.csv.trace` to compare matching frames during active input. The first timestamp on each line is the viewer’s monotonic event time in microseconds. The `presented` value is the compositor’s presentation time.
-
 ## Features
 
 - Hardware-accelerated Windows graphics through VirtIO GPU and Vulkan/Venus, without GPU passthrough.
