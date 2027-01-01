@@ -6,10 +6,23 @@ This guide covers how you can get a paravirtualized GPU, what each piece of the 
 
 - [Pipeline overview](#pipeline-overview)
 - [Setup](#setup)
+  - [Build QEMU](#1-build-qemu)
+  - [Identify the host GPU](#2-identify-the-host-gpu)
+  - [Configure the VM](#3-configure-the-vm)
+  - [Install Yttrium](#4-install-yttrium)
+  - [Configure refresh rate](#5-configure-refresh-rate)
+- [Update an existing QEMU installation](#update-an-existing-qemu-installation)
 - [Display options](#display-options)
 - [Implementation notes](#implementation-notes)
 - [Limitations](#limitations)
 - [Rebuilding and updating the Mesa driver](#rebuilding-and-updating-the-mesa-driver)
+  - [Deployment prerequisites](#deployment-prerequisites)
+  - [Configure the target and signing guest](#configure-the-target-and-signing-guest)
+  - [Update an existing Windows guest](#updating-an-existing-windows-guest)
+  - [Verify the installed driver](#verify-the-installed-driver)
+  - [Driver development](#driver-development)
+  - [Recover an interrupted upgrade](#recover-an-interrupted-upgrade)
+  - [Roll back the Windows driver](#roll-back-the-windows-driver)
 
 ## Pipeline overview
 
@@ -28,17 +41,9 @@ Validated on Linux/Wayland (KDE Plasma / KWin) hosts with AMD RADV (Radeon 680M)
 
 ### 1. Build QEMU
 
-For an existing user installation at `~/.local/libexec/virt-viewer-qt/qemu-system-x86_64`, run this from the viewer repository:
+For an existing user-owned installation, see [Update an existing QEMU installation](#update-an-existing-qemu-installation).
 
-```sh
-python3 scripts/deploy-qemu.py deploy
-```
-
-The [installer](../scripts/deploy-qemu.py) builds the committed QEMU submodule, runs the GPU submission test and checks the embedded Git revision. It preserves the file mode, group and access ACL when replacing the emulator. Running VMs keep the old executable until you shut them down and start them again. The domain XML and Meta+O shortcut stay unchanged.
-
-Use `python3 scripts/deploy-qemu.py check` to compare the installed executable with the build. Use `python3 scripts/deploy-qemu.py rollback` to restore the previous executable. Each command accepts `--target PATH` for another user-owned installation. For a first installation, follow the steps below.
-
-Adjust `--prefix` if you want a different install path. Put the resulting `<prefix>/bin/qemu-system-x86_64` in your domain's `<emulator>` element:
+For a first installation, run these commands from the viewer repository root. Adjust `--prefix` if you want a different install path. Put the resulting `<prefix>/bin/qemu-system-x86_64` in your domain's `<emulator>` element.
 
 ```sh
 mkdir -p qemu/build
@@ -140,6 +145,36 @@ When `x-venus-server-fdset` is enabled, start the VM through `virt-viewer-qt` ra
 2. Launch normally, including via Meta+O. Once visible, the viewer sends the window’s screen rate with the physical size. It follows screen and rate changes. To request a fixed rate, launch with `VQT_REFRESH_HZ=120` or `VQT_REFRESH_HZ=240`.
 3. Install the pinned Yttrium kernel driver in Windows. It offers only the negotiated timing for the current host size, so Windows cannot restore a saved 60 Hz alternative on resize. Other resolutions retain their modes. Updating the viewer alone cannot enforce this on older drivers.
 
+## Update an existing QEMU installation
+
+Use a clean `qemu/` checkout at the committed submodule revision, Ninja and GNU `cp`. The updater requires a separate installed `qemu-system-x86_64` that you own, with no special mode bits. Pass the executable’s path directly, without a symlink. For the root-owned `/opt/qemu-vqt` installation shown above, repeat the [build and install steps](#1-build-qemu) instead.
+
+The [installer](../scripts/deploy-qemu.py) targets `~/.local/libexec/virt-viewer-qt/qemu-system-x86_64` by default. For another user-owned installation, append `--target PATH` to each command. Run the commands from the viewer repository root.
+
+```sh
+python3 scripts/deploy-qemu.py deploy
+```
+
+The installer builds the committed QEMU submodule, runs the GPU submission test and checks the embedded Git revision. It preserves the file mode, group and access ACL when replacing the emulator. The domain XML and any viewer shortcuts stay unchanged.
+
+### Verify QEMU
+
+Compare the installed executable with the build.
+
+```sh
+python3 scripts/deploy-qemu.py check
+```
+
+Running VMs keep the old executable until you shut them down and start them again. For [Venus cold boots](#venus-cold-boot-sequence), start the VM through `virt-viewer-qt`.
+
+### Roll back QEMU
+
+Restore the previous executable, then shut down and start any VMs still running the replacement.
+
+```sh
+python3 scripts/deploy-qemu.py rollback
+```
+
 ## Display options
 
 | Variable | Default | Description |
@@ -201,36 +236,19 @@ The two `drm/virtio` damage-clip patches in [docs/patches/](patches/) are for Li
 
 Windows installs Yttrium (`viogpu3d.sys`) and both copies of Mesa (`viogpu_d3d10.dll`) as a single driver package. Updating the Git submodules or rebuilding the viewer leaves the installed Windows driver unchanged.
 
-### Updating an existing Windows guest
-
-For a new build, commit your changes in the affected submodules and commit their updated pins in the viewer repository. Set the top-level `version` in `drivers/local.toml` to an unused four-part version higher than both the base and installed versions. Usually you only need to increment the last number.
-
-If Yttrium is already installed, start Windows, save your work and close the viewer. Leave the VM running. From the repository root, run
-
-```sh
-python3 scripts/deploy-mesa.py deploy
-```
-
-[deploy-mesa.py](../scripts/deploy-mesa.py) builds and signs a missing release, then validates the package, exports the current driver, installs the update, restarts Windows and verifies the binaries. An existing version is reused only if the package matches the committed pins. If Windows already reports that version, the script checks the files without reinstalling. For a first install, see [Setup](#setup).
-
-| Command | What it does |
-| --- | --- |
-| `python3 scripts/deploy-mesa.py package` | Build and sign a new release without installing it. |
-| `python3 scripts/deploy-mesa.py check` | Check the selected package offline. |
-| `python3 scripts/deploy-mesa.py deploy` | Install the selected release, building it first if needed. |
-| `python3 scripts/deploy-mesa.py verify` | Check Windows, DWM and OneNote against the selected manifest. |
-| `python3 scripts/deploy-mesa.py rollback` | Switch back to the previously staged driver. |
+For a first installation, follow [Setup](#setup). If Yttrium is already installed and you have a configured target and release, go straight to [Updating an existing Windows guest](#updating-an-existing-windows-guest).
 
 ### Deployment prerequisites
 
 - **Linux** needs Python 3.11+, Git, `pgrep`, libvirt Python bindings and permission to use the QEMU guest agent.
-- **Windows** needs the x64 guest agent, Windows PowerShell, PnPUtil and test signing enabled. Disconnect all display clients before changing a driver. A live driver switch can crash QEMU while a viewer holds a display listener.
-- **Target** settings go in the untracked `drivers/local.toml`. Set `uri` to the libvirt connection URI, `domain` to the guest name, `uuid` to its independently confirmed UUID and `artifacts` to a host directory outside the checkout. All four values are TOML strings. Use `--target PATH` for another guest.
+- **Windows** needs the x64 guest agent, Windows PowerShell, PnPUtil and test signing enabled. Full [verification](#verify-the-installed-driver) also requires OneNote.
 - **Release** files live under `artifacts` at the relative paths in [manifest.toml](../drivers/manifest.toml). The public certificate accompanies the signed ZIP. Keep the private key on the signing machine.
 
-### Driver development
+### Configure the target and signing guest
 
-The top-level settings in `drivers/local.toml` select the installation target. Building a new release requires a `[signing]` section for the Windows guest that holds the key and the host's extracted Windows SDK and WDK kits. Replace the example paths and domain names with your own, and obtain each UUID with `virsh -c qemu:///system domuuid DOMAIN`.
+The top-level settings in the untracked `drivers/local.toml` select the installation target. Set `uri` to the libvirt connection URI, `domain` to the guest name, `uuid` to its independently confirmed UUID and `artifacts` to a host directory outside the checkout. All four values are TOML strings. Use `--target PATH` for another guest.
+
+To install the release in the repository manifest, omit `version` and `[signing]`. The manifest’s Mesa and Yttrium revisions must match the submodule commits pinned in this checkout. Building a new release requires a `[signing]` section for the Windows guest that holds the key and the host's extracted Windows SDK and WDK kits. Replace the example paths and domain names with your own. Obtain each UUID with `virsh -c qemu:///system domuuid DOMAIN`.
 
 ```toml
 uri = "qemu:///system"
@@ -247,9 +265,39 @@ kits = "/path/to/extracted-kits"
 tools = 'C:\ProgramData\VqtRefresh'
 ```
 
-Omit `version` to use the repository manifest. For a new version the script reads the base ZIP from that manifest. Use an already running signing guest with the x64 guest agent, Inf2Cat and SignTool under `tools` or on PATH, and the trusted base signing certificate with its private key in `LocalMachine\My`.
+For a new build, commit your changes in the affected submodules and commit their updated pins in the viewer repository. Set `version` to an unused four-part version higher than both the base and installed versions. Usually you only need to increment the last number. The script reads the base ZIP from the repository manifest.
 
-For the project's headless lab only, set `lab = "~/Projects/virt-viewer-test"` in `[signing]` to let the script start `ytrial` using `syslab.py` and stop it if it was started by the script.
+Start the signing guest before building. It needs the x64 guest agent, Inf2Cat and SignTool under `tools` or on PATH, and the trusted base signing certificate with its private key in `LocalMachine\My`. See [Build on Linux](#1-build-on-linux) for the cross-builds and kit layout.
+
+For the project's headless lab only, set `lab = "~/Projects/virt-viewer-test"` in `[signing]` to let the script start `ytrial` using `syslab.py`. The script shuts down the lab only if it started it.
+
+### Updating an existing Windows guest
+
+Start Windows, save your work and disconnect all display clients, including the viewer. Leave the VM running. A live driver switch can crash QEMU while a viewer holds a display listener.
+
+Run the deployment command from the repository root.
+
+```sh
+python3 scripts/deploy-mesa.py deploy
+```
+
+[deploy-mesa.py](../scripts/deploy-mesa.py) builds and signs a missing release, then validates the package, exports the current driver, installs the update, restarts Windows and verifies the binaries. It reuses an existing version only if the package matches the committed pins. If Windows already reports that version, the script checks the files without reinstalling.
+
+After Windows restarts, [verify the installed driver](#verify-the-installed-driver). If deployment stops before it finishes, follow [Recover an interrupted upgrade](#recover-an-interrupted-upgrade).
+
+### Verify the installed driver
+
+Having the right files on disk isn't enough to tell us which build an application is using. Open OneNote in Windows, then run the verification command from the repository root.
+
+```sh
+python3 scripts/deploy-mesa.py verify
+```
+
+The script checks the kernel and both DLLs against the selected manifest, including the files loaded by `dwm` and OneNote. `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one.
+
+Exit 0 requires all checks to pass, including OneNote. If `deploy`, `rollback` or `verify` reports `OneNote unverified` and exits with code `2`, open OneNote and run `verify` again. The driver change may already be complete.
+
+### Driver development
 
 ![Mesa and Yttrium deployment from pinned sources through signing and installation in Windows](diagrams/mesa-deployment.svg)
 
@@ -257,7 +305,7 @@ For the project's headless lab only, set `lab = "~/Projects/virt-viewer-test"` i
 
 #### 1. Build on Linux
 
-Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Commit the new Mesa revision and the parent repository’s submodule pin. Leave the current manifest in place as the base release.
+Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Leave the current manifest in place as the base release.
 
 The [build script](../scripts/graphics/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/graphics/yttrium/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. The configured `kits` directory must contain the extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
 
@@ -269,16 +317,35 @@ The guest agent transfers the base ZIP and staged files to Windows. [package-mes
 
 #### 3. Test and promote
 
-To test first, run `package`, then use `deploy --target PATH` with a lab configuration pointing to the same artifacts and version. Test resizing and panning. Run `deploy` with your normal configuration to install those same files. To promote the release as the repository default, copy its generated manifest to `drivers/manifest.toml`. No hash or commit ID needs retyping.
+Run the deployment tests without a VM from the repository root.
 
-Run `python3 -m unittest discover -s tests` to test the deployment logic without a VM.
+```sh
+python3 -m unittest discover -s tests
+```
 
-### Verification and recovery
+To build and sign a release without installing it, run `package`. Then check the selected package offline.
 
-Having the right files on disk isn't enough to tell us which build an application is using. Open OneNote and run `python3 scripts/deploy-mesa.py verify`. This checks the kernel and both DLLs against the manifest, including the files loaded by `dwm` and OneNote. Note that `System32` contains the 64-bit DLL and `SysWOW64` the 32-bit one. Exit 2 means OneNote verification is incomplete.
+```sh
+python3 scripts/deploy-mesa.py package
+python3 scripts/deploy-mesa.py check
+```
 
-To roll back, save your work, disconnect the viewer and run `python3 scripts/deploy-mesa.py rollback`. This requires the last upgrade receipt and the previous driver still staged in the Windows driver store. The script removes the recorded upgrade, restarts Windows and checks the selected INF, version and binaries against the receipt.
+To test on another guest, [deploy the driver](#updating-an-existing-windows-guest) and [verify it](#verify-the-installed-driver) with `--target PATH` appended to both commands. Point `PATH` to a test configuration that selects the same artifacts and version. Test resizing and panning before deploying those same files with your normal configuration.
 
-If an upgrade was interrupted, restart Windows and run `python3 scripts/deploy-mesa.py deploy` again. The script checks the active driver, the previous driver in the store and the exported backup. If the upgrade succeeded, it completes the rollback record. If the original driver is still intact, it retries the same release using the verified backup. Keep the pending receipt if the checks fail.
+To promote the release as the repository default, copy its generated manifest to `drivers/manifest.toml`. No hash or commit ID needs retyping.
+
+### Recover an interrupted upgrade
+
+Restart Windows, disconnect all display clients and run the [deployment command](#updating-an-existing-windows-guest) again with the same target configuration, artifact directory and release version. The script checks the active driver, the previous driver in the store and the exported backup. If the upgrade succeeded, it completes the rollback record. If the original driver is still intact, it retries the same release using the verified backup. Keep the pending receipt if the checks fail.
+
+### Roll back the Windows driver
+
+Rollback requires the last upgrade receipt and the previous driver still staged in the Windows driver store. Save your work and disconnect all display clients. Leave the VM running.
+
+```sh
+python3 scripts/deploy-mesa.py rollback
+```
+
+The script removes the recorded upgrade, restarts Windows and checks the selected INF, version and binaries against the receipt.
 
 **The exported backup is for manual recovery.** If the previous package is no longer staged, use Device Manager’s **Have Disk** option with the exported INF. The guest-specific rollback receipt under `artifacts` records the export path.

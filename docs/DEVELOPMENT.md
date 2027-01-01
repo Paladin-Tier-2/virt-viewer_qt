@@ -1,5 +1,17 @@
 # Development Guide
 
+## Contents
+
+- [Submodules](#submodules)
+- [Build and test](#build-and-test)
+- [PTP sync](#ptp-sync)
+- [Source layout](#source-layout)
+- [clangd](#clangd)
+- [Diagnostics](#diagnostics)
+- [Updating the Windows clipboard agent](#updating-the-windows-clipboard-agent)
+- [Update QEMU](accelerated-display.md#update-an-existing-qemu-installation)
+- [Build, sign and deploy the Windows graphics driver](accelerated-display.md#rebuilding-and-updating-the-mesa-driver)
+
 ## Submodules
 
 The graphics and input stack uses four Git submodules:
@@ -21,11 +33,13 @@ submodule's gitignored `build/`, then bump pinned commits in `virt-viewer_qt`.
 
 ## Build and test
 
+Follow [Build and install](../README.md#build-and-install) to configure and build the viewer. Before installing, run the tests from the repository root.
+
 ```sh
-cmake --build build
 ctest --test-dir build --output-on-failure
-cmake --install build --prefix "$HOME/.local"
 ```
+
+Changes to the submodules need separate deployment. See [Update an existing QEMU installation](accelerated-display.md#update-an-existing-qemu-installation) and [Rebuilding and updating the Mesa driver](accelerated-display.md#rebuilding-and-updating-the-mesa-driver).
 
 ## PTP sync
 
@@ -151,10 +165,12 @@ See [accelerated-display.md](accelerated-display.md) for graphics architecture a
 
 ## Updating the Windows clipboard agent
 
+For a first installation, follow [Windows clipboard sync](SETUP.md#windows-clipboard-sync).
+
 - **Linux** requires Python 3, `libvirt` and `libvirt_qemu` Python bindings, and guest-agent access on `qemu:///system`.
 - **Windows** requires QEMU Guest Agent, Windows PowerShell, the .NET Framework 4 compiler, and the [configured `VQT-M3-Agent` logon task](SETUP.md#start-at-logon).
 
-[Start the VM](SETUP.md#launch) and sign in to Windows. From a trusted checkout on Linux, run these commands in order. Append `--domain NAME` to each command if the domain differs from `win10`.
+[Start the VM](SETUP.md#launch) and sign in to Windows. Run the commands below from the root of a trusted checkout on Linux. Append `--domain NAME` to each command if the domain differs from `win10`.
 
 ```sh
 ./guest/deploy.py test

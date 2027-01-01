@@ -8,9 +8,11 @@
 - [Settings and CLI overrides](#settings-and-cli-overrides)
 - [Native Precision Touchpad](#native-precision-touchpad)
 - [Windows clipboard sync](#windows-clipboard-sync)
+  - [Start at logon](#start-at-logon)
+  - [Update the Windows clipboard agent](DEVELOPMENT.md#updating-the-windows-clipboard-agent)
 - [Dynamic resolution](#dynamic-resolution)
 
-For hardware-accelerated Windows graphics, custom QEMU flags, Venus cold-boot setup, Yttrium driver installation, and 240 Hz configuration, see [accelerated-display.md](accelerated-display.md).
+For hardware-accelerated Windows graphics, custom QEMU flags, Venus cold-boot setup, Yttrium driver installation, and 240 Hz configuration, see [Accelerated Windows display](accelerated-display.md#setup).
 
 ## Requirements
 
@@ -128,7 +130,7 @@ CLI flags override saved settings for one launch:
 
 Native touchpad input uses the built-in Windows Precision Touchpad driver. Note that QEMU marks `usb-ptp` unmigratable, so live migration, managed save/restore, and memory snapshots are blocked while it is attached.
 
-Build QEMU from the `qemu/` submodule (see [DEVELOPMENT.md](DEVELOPMENT.md#submodules)). Patching a different QEMU tree with [qemu-usb-ptp/README.md](https://github.com/Paladin-Tier-2/qemu-usb-ptp/blob/main/README.md) adds `usb-ptp` touchpad support only.
+[Build QEMU](accelerated-display.md#1-build-qemu) from the `qemu/` submodule (see [DEVELOPMENT.md](DEVELOPMENT.md#submodules)). Patching a different QEMU tree with [qemu-usb-ptp/README.md](https://github.com/Paladin-Tier-2/qemu-usb-ptp/blob/main/README.md) adds `usb-ptp` touchpad support only.
 
 For raw `/dev/input/event*` touchpad access without joining the `input` group (which would let any process running as your user read keyboard input), grant active-session ACL access to touchpads only. Place the rule before `73-seat-late.rules`:
 
@@ -163,13 +165,13 @@ Shut down the domain before you apply the generated XML.
 
 3. Launch with `--ptp-native`, or set `touchpad=native` in `viewer.ini`.
 
-## Windows Clipboard Sync
+## Windows clipboard sync
 
-The optional agent in `guest/` syncs text and PNG images over virtio-serial not dependent on input devices.
+The viewer and the optional Windows agent in `guest/` negotiate plain text, HTML and PNG images over virtio-serial. Clipboard sync works independently of the input devices.
 
 Before you start, confirm that the domain has a virtio-serial controller and the guest has the Windows VirtIO serial driver. By default, `virt-viewer-qt` attaches to QEMU's private D-Bus chardev and passes a Unix socketpair once at startup. No local TCP port is opened.
 
-1. Add this channel under `<devices>` in the domain XML:
+1. Shut down the domain and [back up its XML](#configure-the-domain). Add this channel under `<devices>`.
 
    ```xml
    <channel type='dbus'>
@@ -182,23 +184,23 @@ Before you start, confirm that the domain has a virtio-serial controller and the
 
    If your domain still uses the legacy localhost TCP channel (`127.0.0.1:47291`), enable it explicitly with `mode=tcp` under `[clipboard]` in `viewer.ini` or `--clipboard tcp`. Prefer `type='dbus'`, because localhost TCP lets any local process connect to port `47291` and read or overwrite your clipboard.
 
-2. Copy `guest/` to Windows. Open PowerShell in that directory and run:
+2. [Start the VM](#launch), sign in to Windows and copy `guest/` to the guest. Open Windows PowerShell in that directory to build and run the agent in your desktop session.
 
    ```powershell
    .\build.ps1
    & "$env:TEMP\virt-viewer-qt-guest\win10-bridge-agent.exe"
    ```
 
-3. Run the agent in the logged-in Windows desktop session. If Windows denies access to the serial device, run it as administrator.
+3. Copy and paste plain text, formatted HTML and a PNG image in both directions. If Windows denies access to the serial device, run the agent as administrator.
 
 ### Start at logon
 
-1. Copy `win10-bridge-agent.exe` to `%ProgramData%\VirtViewerQt\Clipboard\bin\win10-bridge-agent.exe`. Create the directories if needed and keep the installed executable on the same volume as `%ProgramFiles%`.
+1. Copy `%TEMP%\virt-viewer-qt-guest\win10-bridge-agent.exe` to `%ProgramData%\VirtViewerQt\Clipboard\bin\win10-bridge-agent.exe`. Create the directories if needed and keep the installed executable on the same volume as `%ProgramFiles%`.
 2. In Task Scheduler, create an enabled task named `VQT-M3-Agent` in the root Task Scheduler Library. Select your Windows desktop account, **Run only when user is logged on**, and an enabled **At log on** trigger for that account.
 3. Add a single **Start a program** action with the full, expanded path to the executable. Select **Run with highest privileges** if the serial device requires administrator access.
-4. Close the manually launched agent, remove any old Startup-folder shortcut for it, then run the task and test clipboard sync.
+4. Close the manually launched agent and remove any old Startup-folder shortcut for it. Run the task and test clipboard sync in both directions.
 
-See [Updating the Windows clipboard agent](DEVELOPMENT.md#updating-the-windows-clipboard-agent) for subsequent updates.
+The deployment script checks the task in the root Task Scheduler Library and the executable path in its action. For subsequent updates, see [Updating the Windows clipboard agent](DEVELOPMENT.md#updating-the-windows-clipboard-agent).
 
 ## Dynamic resolution
 
@@ -206,5 +208,5 @@ Dynamic resolution comes from Vadim Rozenfeld's user-mode helper `viogpuap.exe` 
 
 `viogpuap.exe` listens for resolution-change events from the Windows VirtIO-GPU driver and applies the requested resolution through `SetDisplayConfig()`.
 
-If you want that feature without the Yttrium driver package, you can copy the exe and put it inside startup just like `win10-bridge-agent.exe`.
+If you want that feature without the Yttrium driver package, you can put `viogpuap.exe` in the Windows Startup folder.
 
