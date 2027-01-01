@@ -12,6 +12,15 @@
 
 The objective is to solve the requested problem, not to leave your personal interpretation of the entire project behind.
 
+## Documentation
+
+Apply all four rules together.
+
+- **Organization.** Put viewer installation in `README.md`, VM setup in `docs/SETUP.md`, QEMU and Windows graphics deployment in `docs/accelerated-display.md`, and developer workflows and diagnostics in `docs/DEVELOPMENT.md`.
+- **Single source of truth.** Give each procedure one home. Link directly to that section from other guides. A new script directory does not need its own copy of the instructions.
+- **Discoverability.** Use headings that name the task. Put prerequisites before the commands, show how to verify success, and keep rollback separate. Make the next step easy to find from the README.
+- **Maintainability.** Write for someone with a different machine and no chat history. Distinguish requirements from local examples. When a command or path changes, check the instructions and every link to it against the implementation.
+
 ## Writer output
 
 Treat the writer's output as fixed text. If a technical detail is demonstrably incorrect, verify it against the implementation and apply a targeted literal substitution. Preserve all surrounding prose. Report the correction separately. Do not rewrite for stylistic reasons.
