@@ -1,4 +1,6 @@
+#include "app/gpu.hpp"
 #include "display/display_widget.hpp"
+#include "display/fullscreen_texture_renderer.hpp"
 #include "test_support.hpp"
 #include <QApplication>
 #include <QEventLoop>
@@ -11,6 +13,7 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <memory>
+#include <pixman.h>
 #include <poll.h>
 
 void settle(int ms = 100) {
@@ -25,11 +28,9 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "Set VQT_TEST_RENDER_NODE to run the windowed scanout test.\n");
         return 77;
     }
-    QSurfaceFormat fmt;
-    fmt.setVersion(3, 3);
-    fmt.setProfile(QSurfaceFormat::CoreProfile);
-    fmt.setSwapInterval(0);
-    QSurfaceFormat::setDefaultFormat(fmt);
+    const auto selected = vqt::resolveGpu({}, renderNode);
+    vqt::configureViewerGpu(selected);
+    QSurfaceFormat::setDefaultFormat(vqt::viewerSurfaceFormat(selected.name == "nvidia"));
     QApplication app(argc, argv);
     vqt::UniqueFd node(open(renderNode.constData(), O_RDWR | O_CLOEXEC));
     CHECK(node);
@@ -41,6 +42,9 @@ int main(int argc, char **argv) {
     view.show();
     settle(400);
     CHECK(view.isValid());
+    view.makeCurrent();
+    vqt::verifyViewerGpu(*view.context(), selected);
+    view.doneCurrent();
     auto toggle = [&](bool repeat = false) {
         QKeyEvent key(QEvent::KeyPress, Qt::Key_F10, Qt::NoModifier, QString(), repeat);
         QApplication::sendEvent(&view, &key);
@@ -54,8 +58,7 @@ int main(int argc, char **argv) {
     const QSize size = view.size() * view.devicePixelRatioF();
     const int w = size.width(), h = size.height();
     std::unique_ptr<gbm_bo, decltype(&gbm_bo_destroy)> buf(
-        gbm_bo_create(gpu.get(), w, h, GBM_FORMAT_XRGB8888,
-                      GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING),
+        gbm_bo_create(gpu.get(), w, h, GBM_FORMAT_XRGB8888, GBM_BO_USE_LINEAR | GBM_BO_USE_SCANOUT),
         gbm_bo_destroy);
     CHECK(buf);
     CHECK(gbm_bo_get_plane_count(buf.get()) == 1);
@@ -179,4 +182,7 @@ int main(int argc, char **argv) {
     check(0xff0000ff, 0xff0000ff);
     cb.disable();
     check(0xff000000, 0xff000000);
+    // Firmware and early boot can still send BGRA pixels before DMA-BUF starts.
+    cb.scanoutSoftware(1, 1, 4, PIXMAN_x8r8g8b8, {0, 0, 255, 255});
+    check(0xffff0000, 0xffff0000);
 }

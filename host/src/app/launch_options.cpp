@@ -13,7 +13,7 @@ namespace {
 constexpr char DefaultClipboardChannel[] = "org.local.touchpad.0";
 } // namespace
 
-LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
+LaunchOptions launchOptions(const QStringList &arguments, const QString &path, bool beforeGui) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native Qt display for a QEMU D-Bus console"));
     parser.addHelpOption();
@@ -53,7 +53,23 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
         QStringLiteral("mouse-scroll-gain"), QStringLiteral("Mouse wheel sensitivity (0.1 to 10)"),
         QStringLiteral("gain"), QStringLiteral("1.0"));
     parser.addOption(mouseScrollGainOption);
-    parser.process(arguments);
+    if (beforeGui) {
+        // Qt consumes its single-dash switches later. Don't parse -display as
+        // "-d isplay" or the h in -platformtheme as a help request.
+        auto args = arguments;
+        for (auto &arg : args) {
+            if (arg == "--") break;
+            if (arg.size() <= 2 || !arg.startsWith('-') || arg.startsWith("--")) continue;
+            if (arg.startsWith("-u") ||
+                (arg.startsWith("-d") && arg != "-display" && arg != "-device" && arg != "-dograb"))
+                continue;
+            arg.prepend('-');
+        }
+        parser.parse(args);
+        if (parser.isSet("help") || parser.isSet("help-all") || parser.isSet("version")) return {};
+    } else {
+        parser.process(arguments);
+    }
     const auto refresh = qgetenv("VQT_REFRESH_HZ").trimmed();
     if (!refresh.isEmpty() && refresh != "auto" && !refreshMilliHz(refresh, 0))
         throw std::invalid_argument("VQT_REFRESH_HZ must be auto or a supported rate (60-240 Hz)");
@@ -70,6 +86,11 @@ LaunchOptions launchOptions(const QStringList &arguments, const QString &path) {
     LaunchOptions result;
     result.domain          = value(domainOption, "viewer/domain");
     result.uri             = value(uriOption, "viewer/uri");
+    result.requestedGpu    = settings.value("viewer/gpu").toByteArray().trimmed().toLower();
+    if (settings.contains("viewer/gpu") && result.requestedGpu != "amd" &&
+        result.requestedGpu != "nvidia")
+        throw std::invalid_argument("viewer/gpu must be amd or nvidia");
+    if (beforeGui) return result;
     result.ptpConfig       = parser.value(ptpConfigOption);
     result.invertScroll    = parser.isSet(invertPtpScrollOption);
     result.logGestures     = parser.isSet(logPtpOption);

@@ -1,4 +1,5 @@
 #include "display/display_widget.hpp"
+#include "display/fullscreen_texture_renderer.hpp"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -36,8 +37,8 @@ std::vector<DmaBufFormat> DisplayWidget::dmaBufFormats() const {
         if (!modifiers(eglDisplay_, fourcc, count, values.data(), external.data(), &count))
             continue;
         for (int i = 0; i < count; ++i) {
-            // External-only images need a different texture target and shader.
-            if (!external[i] && values[i] != DRM_FORMAT_MOD_INVALID)
+            if ((!external[i] || renderer_->dmaBufTarget() != GL_TEXTURE_2D) &&
+                values[i] != DRM_FORMAT_MOD_INVALID)
                 result.push_back({fourcc, values[i]});
         }
     }

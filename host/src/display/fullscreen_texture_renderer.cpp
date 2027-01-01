@@ -4,6 +4,26 @@
 
 namespace vqt {
 
+QSurfaceFormat viewerSurfaceFormat(bool useGles) {
+    QSurfaceFormat format;
+    if (useGles) {
+        format.setRenderableType(QSurfaceFormat::OpenGLES);
+        format.setVersion(3, 0);
+    } else {
+        format.setRenderableType(QSurfaceFormat::OpenGL);
+        format.setVersion(3, 3);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+    }
+    // QEMU paces updates. Waiting for a swap here stalls input and fence dispatch.
+    format.setSwapInterval(0);
+    return format;
+}
+
+GLenum FullscreenTextureRenderer::dmaBufTarget() const noexcept {
+    constexpr GLenum TextureExternalOes = 0x8D65; // GL_TEXTURE_EXTERNAL_OES in GLES headers
+    return externalProgram_ ? TextureExternalOes : GL_TEXTURE_2D;
+}
+
 bool FullscreenTextureRenderer::initialize(QOpenGLContext *context, QString *error) {
     if (context == nullptr || error == nullptr) {
         return false;
@@ -16,8 +36,10 @@ bool FullscreenTextureRenderer::initialize(QOpenGLContext *context, QString *err
     }
     gl_->initializeOpenGLFunctions();
 
-    program_                        = std::make_unique<QOpenGLShaderProgram>();
-    constexpr char VertexShader[]   = R"glsl(#version 330 core
+    const bool gles = context->isOpenGLES();
+    const QByteArray version =
+        gles ? "#version 300 es\nprecision highp float;\n" : "#version 330 core\n";
+    constexpr char VertexShader[]   = R"glsl(
 uniform int y0Top;
 out vec2 textureCoordinate;
 void main()
@@ -40,9 +62,9 @@ void main()
     textureCoordinate = uv;
 }
 )glsl";
-    constexpr char FragmentShader[] = R"glsl(#version 330 core
+    constexpr char FragmentShader[] = R"glsl(
 in vec2 textureCoordinate;
-uniform sampler2D sourceTexture;
+uniform SourceSampler sourceTexture;
 out vec4 fragmentColor;
 void main()
 {
@@ -51,17 +73,32 @@ void main()
 }
 )glsl";
 
-    if (!program_->addShaderFromSourceCode(QOpenGLShader::Vertex, VertexShader) ||
-        !program_->addShaderFromSourceCode(QOpenGLShader::Fragment, FragmentShader) ||
-        !program_->link()) {
-        *error = program_->log();
-        program_.reset();
-        gl_ = nullptr;
+    auto build = [&](auto &program, const QByteArray &vertex, const QByteArray &fragment) {
+        program = std::make_unique<QOpenGLShaderProgram>();
+        if (program->addShaderFromSourceCode(QOpenGLShader::Vertex, version + vertex) &&
+            program->addShaderFromSourceCode(QOpenGLShader::Fragment, fragment) && program->link())
+            return true;
+        *error = program->log();
+        release();
         return false;
+    };
+
+    if (!build(program_, VertexShader,
+               version + "#define SourceSampler sampler2D\n" + FragmentShader))
+        return false;
+
+    // NVIDIA exposes linear DMA-BUFs only as external images. Qt-owned
+    // snapshots and the overlay remain ordinary 2D textures.
+    if (gles) {
+        constexpr char External[] = "#version 300 es\n"
+                                    "#extension GL_OES_EGL_image_external_essl3 : require\n"
+                                    "precision highp float;\n"
+                                    "#define SourceSampler highp samplerExternalOES\n";
+        if (!build(externalProgram_, VertexShader, QByteArray(External) + FragmentShader))
+            return false;
     }
 
-    overlayProgram_                     = std::make_unique<QOpenGLShaderProgram>();
-    constexpr char OverlayVertex[]      = R"glsl(#version 330 core
+    constexpr char OverlayVertex[]   = R"glsl(
 uniform vec4 bounds;
 out vec2 uv;
 void main()
@@ -73,7 +110,7 @@ void main()
     uv = vec2(corner.x, 1.0 - corner.y);
 }
 )glsl";
-    constexpr char OverlayFragment[]    = R"glsl(#version 330 core
+    constexpr char OverlayFragment[] = R"glsl(
 in vec2 uv;
 uniform sampler2D overlayTexture;
 out vec4 fragmentColor;
@@ -82,21 +119,11 @@ void main()
     fragmentColor = texture(overlayTexture, uv);
 }
 )glsl";
-    if (!overlayProgram_->addShaderFromSourceCode(QOpenGLShader::Vertex, OverlayVertex) ||
-        !overlayProgram_->addShaderFromSourceCode(QOpenGLShader::Fragment, OverlayFragment) ||
-        !overlayProgram_->link()) {
-        *error = overlayProgram_->log();
-        overlayProgram_.reset();
-        program_.reset();
-        gl_ = nullptr;
-        return false;
-    }
+    if (!build(overlayProgram_, OverlayVertex, version + OverlayFragment)) return false;
 
     if (!vertexArrayObject_.create()) {
         *error = QStringLiteral("Could not create the fullscreen triangle VAO.");
-        overlayProgram_.reset();
-        program_.reset();
-        gl_ = nullptr;
+        release();
         return false;
     }
 
@@ -108,8 +135,9 @@ bool FullscreenTextureRenderer::isReady() const noexcept {
     return ready_;
 }
 
-bool FullscreenTextureRenderer::render(unsigned int texture, bool y0Top) {
-    if (!ready_ || gl_ == nullptr || program_ == nullptr) {
+bool FullscreenTextureRenderer::render(unsigned int texture, bool y0Top, GLenum target) {
+    auto &program = target == GL_TEXTURE_2D ? program_ : externalProgram_;
+    if (!ready_ || gl_ == nullptr || program == nullptr) {
         return false;
     }
 
@@ -119,19 +147,19 @@ bool FullscreenTextureRenderer::render(unsigned int texture, bool y0Top) {
         return false;
     }
 
-    if (!program_->bind()) {
+    if (!program->bind()) {
         return false;
     }
     vertexArrayObject_.bind();
-    program_->setUniformValue("sourceTexture", 0);
-    program_->setUniformValue("y0Top", y0Top ? 1 : 0);
+    program->setUniformValue("sourceTexture", 0);
+    program->setUniformValue("y0Top", y0Top ? 1 : 0);
 
     gl_->glActiveTexture(GL_TEXTURE0);
-    gl_->glBindTexture(GL_TEXTURE_2D, texture);
+    gl_->glBindTexture(target, texture);
     gl_->glDrawArrays(GL_TRIANGLES, 0, 3);
-    gl_->glBindTexture(GL_TEXTURE_2D, 0);
+    gl_->glBindTexture(target, 0);
 
-    program_->release();
+    program->release();
     vertexArrayObject_.release();
     return true;
 }
@@ -170,6 +198,7 @@ void FullscreenTextureRenderer::release() noexcept {
     if (ready_) {
         vertexArrayObject_.destroy();
     }
+    externalProgram_.reset();
     overlayProgram_.reset();
     program_.reset();
     gl_    = nullptr;

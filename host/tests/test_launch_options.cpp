@@ -53,6 +53,30 @@ int main(int argc, char **argv) {
     CHECK(defaults.clipboard == ClipboardMode::Dbus);
     CHECK(defaults.clipboardChannel == "org.local.touchpad.0");
     CHECK(defaults.mouseScrollGain == 1.0);
+    CHECK(defaults.requestedGpu.isEmpty());
+    for (const auto &args :
+         {QStringList{"-dlab", "-uqemu:///session"}, QStringList{"-d=lab", "-u=qemu:///session"}}) {
+        const auto target = vqt::launchOptions(QStringList{"viewer"} + args, path, true);
+        CHECK(target.domain == parse(args).domain && target.uri == parse(args).uri);
+        CHECK(target.domain == "lab" && target.uri == "qemu:///session");
+    }
+    CHECK(vqt::launchOptions({"viewer", "-display", ":0", "-platformtheme", "kde"}, path, true)
+              .domain == defaults.domain);
+    for (const auto *name : {"amd", "nvidia"}) {
+        save(QByteArray("[viewer]\ngpu=") + name + "\n");
+        CHECK(parse().requestedGpu == name);
+        const auto target = vqt::launchOptions(
+            {"viewer", "-display", ":0", "-platformtheme", "kde", "--domain", "lab"}, path, true);
+        CHECK(target.domain == "lab" && target.requestedGpu == name);
+    }
+    for (const auto *name : {"", "auto", "amd,nvidia"}) {
+        save(QByteArray("[viewer]\ngpu=") + name + "\n");
+        CHECK(invalid({}));
+    }
+    for (const auto *flag : {"--help", "--version"}) {
+        const auto target = vqt::launchOptions({"viewer", flag}, path, true);
+        CHECK(target.domain.isEmpty() && target.requestedGpu.isEmpty());
+    }
 
     save("[viewer]\nuri=test:///default\ndomain=demo\ntouchpad=native\n"
          "[mouse]\nscroll_gain=0.5\n");

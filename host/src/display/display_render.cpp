@@ -67,18 +67,25 @@ void DisplayWidget::paintGL() {
 
     if (auto *software = std::get_if<SoftwareBacking>(&backing_)) {
         if (software->dirty) {
-            if (softwareTexture_ == 0) {
-                gl_->glGenTextures(1, &softwareTexture_);
-            }
+            const bool gles   = context()->isOpenGLES();
+            const bool create = softwareTexture_ == 0;
+            if (create) gl_->glGenTextures(1, &softwareTexture_);
             gl_->glBindTexture(GL_TEXTURE_2D, softwareTexture_);
-            gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (create) {
+                gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                // GLES 3 accepts RGBA uploads. Read QEMU's BGRA bytes in the right order.
+                if (gles) {
+                    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+                    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+                }
+            }
             gl_->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             gl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, software->image.width(),
-                              software->image.height(), 0, GL_BGRA, GL_UNSIGNED_BYTE,
-                              software->image.constBits());
+                              software->image.height(), 0, gles ? GL_RGBA : GL_BGRA,
+                              GL_UNSIGNED_BYTE, software->image.constBits());
             software->dirty = false;
         }
     }
@@ -292,8 +299,8 @@ UniqueFd DisplayWidget::consumeDmaBufUpdateOnGuiThread(const FrameDamage &damage
             : 0;
     const bool partial = !dma->firstUpdate && !damage.full &&
                          (dmaBufSnapshot_.inWidget() || dmaBufSnapshot_.texture() != 0);
-    const bool rendered = dmaBufSnapshot_.capture(*gl_, scanout, [this, dma] {
-        return drawTexture(dma->texture, dma->layout.y0Top);
+    const bool rendered       = dmaBufSnapshot_.capture(*gl_, scanout, [this, dma] {
+        return renderer_->render(dma->texture, dma->layout.y0Top, renderer_->dmaBufTarget());
     }, partial ? QRect(damage.x, damage.y, damage.width, damage.height) : QRect(), target);
     const std::clock_t cpuEnd = std::clock();
     if (cpuStart != static_cast<std::clock_t>(-1) && cpuEnd != static_cast<std::clock_t>(-1) &&
@@ -487,12 +494,13 @@ bool DisplayWidget::importDmaBuf(DmaBufBacking &dma, QString *error) {
                         .arg(QString::number(glError, 16)));
     }
 
-    gl_->glBindTexture(GL_TEXTURE_2D, dma.texture);
-    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    imageTargetTexture_(GL_TEXTURE_2D, reinterpret_cast<void *>(image));
+    const GLenum target = renderer_->dmaBufTarget();
+    gl_->glBindTexture(target, dma.texture);
+    gl_->glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl_->glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl_->glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl_->glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    imageTargetTexture_(target, reinterpret_cast<void *>(image));
     const GLenum glError = gl_->glGetError();
     if (glError != GL_NO_ERROR) {
         gl_->glDeleteTextures(1, &dma.texture);

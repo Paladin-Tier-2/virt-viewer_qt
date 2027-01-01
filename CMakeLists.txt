@@ -88,10 +88,13 @@ if(UNIX AND NOT APPLE)
 endif()
 
 add_library(vqt_host STATIC
+    host/src/app/gpu.cpp
     host/src/app/launch_options.cpp
     host/src/app/viewer_instance.cpp
+    host/src/vm/gpu_xml.cpp
     host/src/vm/libvirt_fd.cpp
     host/src/vm/venus.cpp
+    host/src/vm/venus_renderer.cpp
     host/src/vm/qemu_dbus.cpp
     host/src/vm/qemu_dmabuf3.cpp
     host/src/vm/qemu_dbus_connection.cpp
@@ -152,6 +155,11 @@ else()
 endif()
 
 include(cmake/Install.cmake)
+
+option(VQT_NVIDIA_VENUS "Build a private Venus renderer with native NVIDIA fence waits" OFF)
+if(VQT_NVIDIA_VENUS)
+    include(cmake/NvidiaVenus.cmake)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

@@ -26,12 +26,25 @@ target_include_directories(test_launch_options PRIVATE host/src)
 target_link_libraries(test_launch_options PRIVATE Qt6::Core)
 add_test(NAME launch_options COMMAND test_launch_options)
 
+foreach(test_name IN ITEMS gpu gpu_xml)
+    add_executable(test_${test_name} host/tests/test_${test_name}.cpp)
+    target_link_libraries(test_${test_name} PRIVATE vqt_host)
+    add_test(NAME ${test_name} COMMAND test_${test_name})
+endforeach()
+if(VQT_NVIDIA_VENUS)
+    add_dependencies(test_gpu nvidia_venus)
+    target_compile_definitions(test_gpu PRIVATE VQT_TEST_VENUS_SERVER="${venus_server}")
+endif()
+
 add_library(mock_libvirt SHARED host/tests/mock_libvirt.cpp)
 set_target_properties(mock_libvirt PROPERTIES OUTPUT_NAME virt SOVERSION 0
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
-add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp host/src/vm/libvirt_fd.cpp host/src/vm/venus.cpp)
-target_include_directories(test_libvirt_fd PRIVATE host/src)
-target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt Qt6::Core PkgConfig::GIO ${CMAKE_DL_LIBS})
+# Resolve the QMP entry point against the same mock domain as libvirt.
+add_custom_command(TARGET mock_libvirt POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE_NAME:mock_libvirt>"
+            "$<TARGET_FILE_DIR:mock_libvirt>/libvirt-qemu.so.0")
+add_executable(test_libvirt_fd host/tests/test_libvirt_fd.cpp)
+target_link_libraries(test_libvirt_fd PRIVATE mock_libvirt vqt_host)
 add_test(NAME libvirt_fd COMMAND test_libvirt_fd)
 set_tests_properties(libvirt_fd PROPERTIES TIMEOUT 10)
 

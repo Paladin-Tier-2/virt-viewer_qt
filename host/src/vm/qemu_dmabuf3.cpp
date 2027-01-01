@@ -13,7 +13,6 @@ namespace vqt {
 namespace {
 
 // Version 1 of Christian Hergert's org.qemu.Display1.Listener.Unix.DMABUF3.
-// Restrict negotiation to layouts supported by the GL_TEXTURE_2D renderer.
 constexpr guint MaxBuffers = 8;
 constexpr guint MaxDamage  = 256;
 

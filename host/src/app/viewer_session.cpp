@@ -57,7 +57,7 @@ int runViewerSession(QApplication &app, const LaunchOptions &options, QLocalServ
     std::unique_ptr<QThread> worker(QThread::create([&] {
         try {
             auto fd = vqt::openLibvirtGraphicsFd(uri.toStdString(), domain.toStdString(),
-                                                 stop.get_token());
+                                                 stop.get_token(), options.gpu);
             std::clog << "Acquired libvirt graphics FD for " << domain.toStdString() << " at "
                       << startup.elapsed() << " ms\n";
             // RegisterListener can make QEMU wait for our listener to service
