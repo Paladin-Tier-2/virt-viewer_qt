@@ -4,7 +4,7 @@ set -euo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd)
 kits=$(realpath "${1:?Pass the directory containing the extracted WDK and SDK}")
-root="$scripts/../yttrium-virtio-gpu"
+root="$scripts/../../../yttrium-virtio-gpu"
 gpu="$root/viogpu"
 wdk="$kits/microsoft.windows.wdk.x64/c"
 sdk="$kits/microsoft.windows.sdk.cpp/c"

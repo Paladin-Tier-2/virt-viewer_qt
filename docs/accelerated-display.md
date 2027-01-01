@@ -259,13 +259,13 @@ For the project's headless lab only, set `lab = "~/Projects/virt-viewer-test"` i
 
 Configure the two Meson cross-builds once using [BUILDING.md](https://github.com/Paladin-Tier-2/virtio-win-mesa/blob/yttrium-experimental/src/gallium/winsys/yttrium/gdi/BUILDING.md). Commit the new Mesa revision and the parent repository’s submodule pin. Leave the current manifest in place as the base release.
 
-The [build script](../scripts/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. The configured `kits` directory must contain the extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
+The [build script](../scripts/graphics/mesa_release.py) checks both source trees against the committed pins and runs Ninja for both Mesa architectures. [build-yttrium.sh](../scripts/graphics/yttrium/build-yttrium.sh) builds the x64 kernel with Clang, clang-cl and Zig’s linker. The configured `kits` directory must contain the extracted `microsoft.windows.wdk.x64/c` and `microsoft.windows.sdk.cpp/c` kits (10.0.26100.0, with case-compatible headers). The build log is in `yttrium-virtio-gpu/build/x64/yttrium.log`.
 
 The package reuses the base INF, Windows helper programs and other graphics libraries. Changes to those files require a new base from the [full driver build](#setup).
 
 #### 2. Package on Windows
 
-The guest agent transfers the base ZIP and staged files to Windows. [package-mesa.ps1](../scripts/package-mesa.ps1) verifies the inputs, sets `DriverVer` and signs the kernel before generating and signing the catalog. Signing changes the kernel hash, so the generated manifest records the signed file. The host checks the returned files before publishing `driver.zip`, `signer.cer` and `manifest.toml` together under `artifacts/<version>/`.
+The guest agent transfers the base ZIP and staged files to Windows. [package-mesa.ps1](../scripts/graphics/windows/package-mesa.ps1) verifies the inputs, sets `DriverVer` and signs the kernel before generating and signing the catalog. Signing changes the kernel hash, so the generated manifest records the signed file. The host checks the returned files before publishing `driver.zip`, `signer.cer` and `manifest.toml` together under `artifacts/<version>/`.
 
 #### 3. Test and promote
 
